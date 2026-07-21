@@ -1,0 +1,6 @@
+# Claude Code local config
+.claude/
+
+# Python bytecode
+__pycache__/
+*.pyc
