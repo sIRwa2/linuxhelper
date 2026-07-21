@@ -117,7 +117,7 @@ pkg_install() {
 #   2. auto-detected from the git 'origin' remote, when run from a clone
 #   3. the hardcoded default below
 GITEA_BASE="${GITEA_BASE:-}"
-_GITEA_BASE_DEFAULT="https://raw.githubusercontent.com/sIRwa2/Linux_Install_helper/main"
+_GITEA_BASE_DEFAULT="https://raw.githubusercontent.com/sIRwa2/linuxhelper/main"
 
 # Directory this script lives in. Under curl|bash there is no clone to detect
 # from (this resolves to something like /dev/fd), which is fine — we fall back.

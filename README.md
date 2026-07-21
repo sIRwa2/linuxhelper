@@ -28,7 +28,7 @@ it edits that same file.
 
 
 ```sh
-bash <(curl -fsSL https://raw.githubusercontent.com/sIRwa2/Linux_Install_helper/main/setup.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/sIRwa2/linuxhelper/main/setup.sh)
 ```
 
 ### Hosting it elsewhere
@@ -77,7 +77,7 @@ Install both first, then run under bash:
 
 ```sh
 apk add bash curl
-bash <(curl -fsSL https://raw.githubusercontent.com/sIRwa2/Linux_Install_helper/main/setup.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/sIRwa2/linuxhelper/main/setup.sh)
 ```
 
 Alpine isn't Debian-like, so the script prints a "non-debian system" warning
