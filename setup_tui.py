@@ -173,7 +173,10 @@ def manifest():
         Item("yazi.install", "yazi", "install / update", default=True, tag="install"),
         Item("yazi.opener", "yazi", "open files in $EDITOR / micro", default=True,
              requires="yazi.install"),
-        Item("yazi.alias", "yazi", "wrapper  y → yazi (cd on quit)", default=True,
+        # Labelled as an alias because that's how it behaves when you type it.
+        # It's really a shell function (a plain alias can't cd your shell, and
+        # aliastui would strip a function from the alias file) — see the README.
+        Item("yazi.alias", "yazi", "alias  y → yazi + cd", default=True,
              requires="yazi.install"),
 
         Item("aliastui.install", "aliastui", "install / update", default=True, tag="install"),

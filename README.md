@@ -271,13 +271,31 @@ Current tasks:
   `[open] prepend_rules` entry so folders use the built-in `open` (cd)
   opener instead of being passed to `$EDITOR`. Skipped if a
   hand-written `yazi.toml` already exists.
-- **yazi alias** — adds a `y()` shell wrapper (a guarded block in the login
-  rc, same mechanism as the zellij auto-start block). It runs yazi with
-  `--cwd-file` and, on quit, `cd`s the parent shell into the last directory
-  browsed. It must be a function rather than a plain alias for the `cd` to
-  take effect, so it can't live in the shared alias file (aliastui strips
-  non-alias lines); any old `alias y=yazi` there is removed so it can't
-  shadow the function.
+- **yazi alias** — gives you `y`, which opens yazi and, on quit, leaves your
+  shell in the last directory you browsed. Type it like any other alias:
+
+  ```sh
+  y            # opens yazi here
+  y /var/log   # opens yazi there; quitting leaves you in /var/log
+  ```
+
+  The picker calls this an alias because that's how it behaves, but it is
+  **not** stored as one, and the difference is visible in one place: `y` does
+  not appear in aliastui's list, while `m` and `a` do. Why:
+
+  - It's a `y()` shell function in a guarded block in your login rc
+    (`~/.bashrc` / `~/.zshrc`), the same mechanism as the zellij auto-start
+    block — not a line in `~/.bash_aliases`.
+  - A plain alias can't do the `cd`: yazi reports its final directory via
+    `--cwd-file`, and reading that file and `cd`-ing needs a function body.
+  - It couldn't live in the shared alias file anyway — aliastui rewrites that
+    file on save and strips anything that isn't an `alias` line, so the
+    function would disappear the first time you edited your aliases.
+  - Any existing `alias y=yazi` is therefore removed by this task. Bash expands
+    aliases before it looks up functions, so an alias named `y` would shadow the
+    function and silently cost you the `cd`.
+
+  To see or change it, edit the `# linux.sh: yazi alias` block in your rc.
 - **aliastui** — installs the single-file aliastui Python/curses TUI to
   `/usr/local/bin/aliastui`. The script (`aliastui.py`) is vendored in this
   repo and fetched from the helper's own raw URL. Installs `python3` if
