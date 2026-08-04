@@ -118,6 +118,13 @@ def start_curses(run):
                 restore_terminal(screen)
                 screen = None
             continue  # unusable with this $TERM — try a generic entry
+        if not curses.tigetstr("cup"):
+            # This terminal can't address the cursor (TERM=dumb), so a
+            # full-screen UI would draw nothing and look like a hang. A generic
+            # entry can't help — the capability is genuinely absent, not just
+            # undescribed — so stop rather than emitting escapes it can't use.
+            restore_terminal(screen)
+            break
         try:
             return run(screen)
         finally:
@@ -536,8 +543,8 @@ def main(argv):
         # Exit 3 so setup.sh can drop to its plain list instead of reading this
         # as "the user quit" — and no traceback, it isn't a crash.
         sys.stderr.write(
-            "setup_tui: no usable terminfo entry for TERM=%s; falling back\n"
-            % (exc.args[0] or "unset"))
+            "setup_tui: cannot draw on TERM=%s (no terminfo entry, or no\n"
+            "  cursor addressing); falling back\n" % (exc.args[0] or "unset"))
         return 3
     if not chose:
         return 1

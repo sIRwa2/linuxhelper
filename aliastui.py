@@ -13,10 +13,74 @@ import shutil
 import sys
 from dataclasses import dataclass
 
-__version__ = "0.3.0"
+__version__ = "0.3.1"
 
 MARK_BEGIN = "# --- aliastui ---"
 MARK_END = "# --- end aliastui ---"
+
+# A terminfo entry for $TERM has to exist on the machine curses runs on, and
+# terminals that ship their own (kitty's xterm-kitty, ghostty's xterm-ghostty)
+# usually aren't in a server's database — so an SSH session from one arrives
+# with a $TERM ncurses can't resolve. Retrying with a generic entry costs
+# nothing: this editor only needs boxes, colour and arrow keys.
+FALLBACK_TERMS = ("xterm-256color", "xterm", "vt100", "ansi")
+
+
+class NoTerminal(Exception):
+    """curses can't run here — no usable terminfo entry."""
+
+
+def set_cursor(visible):
+    """curses.curs_set, but not fatal on terminals that can't hide a cursor."""
+    try:
+        curses.curs_set(1 if visible else 0)
+    except curses.error:
+        pass
+
+
+def restore_terminal(screen):
+    """Undo the terminal modes, ignoring failures. A raising cleanup step would
+    mask whatever actually went wrong (nocbreak() hiding a cbreak() error)."""
+    for undo in (lambda: screen.keypad(False), curses.echo, curses.nocbreak,
+                 curses.endwin):
+        try:
+            undo()
+        except Exception:
+            pass
+
+
+def start_curses(run):
+    """curses.wrapper, but with the setup phase separated from the run phase:
+    a terminal that can't be set up raises NoTerminal, while an error from
+    run() is a real bug and propagates."""
+    original = os.environ.get("TERM", "")
+    screen = None
+    for term in [original] + [t for t in FALLBACK_TERMS if t != original]:
+        os.environ["TERM"] = term
+        try:
+            screen = curses.initscr()
+            curses.noecho()
+            curses.cbreak()
+            screen.keypad(True)
+        except curses.error:
+            if screen is not None:
+                restore_terminal(screen)
+                screen = None
+            continue  # unusable with this $TERM — try a generic entry
+        if not curses.tigetstr("cup"):
+            # This terminal can't address the cursor (TERM=dumb), so a
+            # full-screen UI would draw nothing and look like a hang. A generic
+            # entry can't help — the capability is genuinely absent, not just
+            # undescribed — so stop rather than emitting escapes it can't use.
+            restore_terminal(screen)
+            break
+        try:
+            return run(screen)
+        finally:
+            restore_terminal(screen)
+    os.environ["TERM"] = original
+    raise NoTerminal(original)
+
 
 # Fraction of the terminal the UI occupies (centered). Override with env vars.
 WIDTH_FRAC = float(os.environ.get("ALIASTUI_WIDTH", "0.5"))
@@ -117,14 +181,20 @@ class App:
         self.setup_colors()
 
     def setup_colors(self):
-        curses.start_color()
-        curses.use_default_colors()
-        curses.init_pair(1, curses.COLOR_CYAN, -1)     # title / accent
-        curses.init_pair(2, curses.COLOR_BLACK, curses.COLOR_CYAN)  # selection
-        curses.init_pair(3, curses.COLOR_YELLOW, -1)   # name
-        curses.init_pair(4, curses.COLOR_GREEN, -1)    # status ok
-        curses.init_pair(5, curses.COLOR_RED, -1)      # warn
-        curses.init_pair(6, curses.COLOR_WHITE, -1)    # dim help
+        # Monochrome terminals (a vt100 fallback, say) fail here. That's not
+        # fatal: color_pair() stays usable afterwards, it just renders in the
+        # default colours, so the editor still draws.
+        try:
+            curses.start_color()
+            curses.use_default_colors()
+            curses.init_pair(1, curses.COLOR_CYAN, -1)     # title / accent
+            curses.init_pair(2, curses.COLOR_BLACK, curses.COLOR_CYAN)  # selection
+            curses.init_pair(3, curses.COLOR_YELLOW, -1)   # name
+            curses.init_pair(4, curses.COLOR_GREEN, -1)    # status ok
+            curses.init_pair(5, curses.COLOR_RED, -1)      # warn
+            curses.init_pair(6, curses.COLOR_WHITE, -1)    # dim help
+        except curses.error:
+            pass
 
     # --- view helpers -----------------------------------------------------
     def visible(self):
@@ -265,7 +335,7 @@ class App:
         avail = vw - 1
         buf = list(initial)
         pos = len(buf)
-        curses.curs_set(1)
+        set_cursor(True)
         while True:
             s.move(py, ox)
             s.clrtoeol()
@@ -279,10 +349,10 @@ class App:
             c = s.get_wch()
             if isinstance(c, str):
                 if c in ("\n", "\r"):
-                    curses.curs_set(0)
+                    set_cursor(False)
                     return "".join(buf)
                 if c == "\x1b":  # ESC
-                    curses.curs_set(0)
+                    set_cursor(False)
                     return None
                 if c in ("\x7f", "\b"):
                     if pos > 0:
@@ -390,7 +460,7 @@ class App:
 
     # --- main loop --------------------------------------------------------
     def run(self):
-        curses.curs_set(0)
+        set_cursor(False)
         while True:
             self.draw()
             try:
@@ -555,19 +625,19 @@ def cmd_edit(args):
         App(stdscr, alias_file).run()
 
     try:
-        curses.wrapper(_run)
-    except curses.error as exc:
-        # Some terminals (e.g. Ghostty's xterm-ghostty) ship a TERM value that
-        # isn't in the server's terminfo database, so setupterm() fails. Retry
-        # with a widely-available fallback before giving up.
-        if "setupterm" not in str(exc) or os.environ.get("TERM") == "xterm-256color":
-            raise
+        start_curses(_run)
+    except NoTerminal as exc:
+        # No fallback UI to offer for an editor — but the alias file is plain
+        # text, so say where it is rather than just failing.
         sys.stderr.write(
-            f"aliastui: terminal '{os.environ.get('TERM', '')}' not found in terminfo; "
-            "falling back to xterm-256color\n"
+            "aliastui: cannot open the editor on TERM=%s (no terminfo entry,\n"
+            "  or no cursor addressing).\n"
+            "  install one:  apt-get install ncurses-term\n"
+            "  or copy yours: infocmp -x | ssh THIS_HOST 'tic -x -'\n"
+            "  meanwhile, the alias file is plain text: %s\n"
+            % (exc.args[0] or "unset", alias_file)
         )
-        os.environ["TERM"] = "xterm-256color"
-        curses.wrapper(_run)
+        return 3
     print(f"aliastui: aliases stored in {alias_file}")
     print(f"To use them now in this shell:  source {alias_file}")
     return 0

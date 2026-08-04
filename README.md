@@ -102,12 +102,16 @@ The picker needs `python3` (curses is stdlib — no pip packages) and a terminal
 without either, `setup.sh` falls back to a plain numbered list on its own. It
 also falls back rather than failing when the terminal can't run curses at all.
 
-One case worth knowing about: curses needs a local terminfo entry for `$TERM`,
-and terminals that ship their own (kitty's `xterm-kitty`, for instance) usually
-aren't in a server's terminfo database — so SSHing in from one used to be enough
-to break it. The picker now retries with a generic entry (`xterm-256color`,
-`xterm`, `vt100`, `ansi`) before giving up. If you'd rather fix it properly at
-the source, either install the entry on the server or copy yours over:
+One case worth knowing about: curses needs a terminfo entry for `$TERM` on the
+machine it runs on, and terminals that ship their own (kitty's `xterm-kitty`,
+ghostty's `xterm-ghostty`) usually aren't in a server's terminfo database — so
+SSHing in from one used to be enough to break it. Both TUIs here (the picker and
+`aliastui`) now retry with a generic entry — `xterm-256color`, `xterm`, `vt100`,
+`ansi` — before giving up, and a terminal that genuinely can't do full-screen
+output (`TERM=dumb`) gets a one-line explanation instead of a blank screen.
+
+If you'd rather fix it properly at the source, either install the entry on the
+server or copy yours over:
 
 ```sh
 apt-get install -y ncurses-term          # on the server
