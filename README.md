@@ -271,6 +271,14 @@ Current tasks:
   `[open] prepend_rules` entry so folders use the built-in `open` (cd)
   opener instead of being passed to `$EDITOR`. Skipped if a
   hand-written `yazi.toml` already exists.
+
+  When it skips, it checks that config anyway — by running `yazi --debug`, so
+  yazi itself is the judge — and if yazi rejects it, prints the real error with
+  its line number. A rejected config isn't obvious otherwise: yazi just falls
+  back to preset settings on every start. Where the cause is the renamed
+  `[open]` rule keys (`name` → `url`, and `run` → `use`, which names an entry
+  under `[opener]`), it prints the corrected form too. It only ever reports —
+  your config is still yours to edit.
 - **yazi alias** — gives you `y`, which opens yazi and, on quit, leaves your
   shell in the last directory you browsed. Type it like any other alias:
 

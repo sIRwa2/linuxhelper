@@ -322,6 +322,51 @@ install_yazi() {
   [[ $force -eq 1 ]] || ok "yazi installed to /usr/local/bin/yazi"
 }
 
+# Ask yazi itself whether its config parses, echoing the error when it doesn't.
+# Using yazi as the validator beats grepping for the breakages we happen to know
+# about: it catches all of them and quotes the real message, line number and all.
+# --debug reports a parse failure without entering the TUI, and closing stdin
+# stops it waiting on its "press enter to continue" prompt.
+yazi_config_error() {
+  command -v yazi >/dev/null 2>&1 || return 1
+  local out
+  out="$(yazi --debug </dev/null 2>&1)" || true
+  [[ "$out" == *"TOML parse error"* ]] || return 1
+  # Print the error block only — stop before the rest of the debug dump.
+  awk '/TOML parse error/{f=1} f{ if ($0 == "" || $0 ~ /^Error:/) exit; print }' <<<"$out"
+}
+
+# Say something useful about a yazi.toml we've decided not to touch. Without
+# this the task only reports that it's skipping, leaving yazi to fall back to
+# preset settings on every start with no clue as to why.
+report_yazi_config_error() {
+  local cfg="$1" err
+  err="$(yazi_config_error)" || return 0
+  warn "yazi rejects $cfg, so it starts with preset settings until this is fixed:"
+  printf '%s\n' "$err" | sed 's/^/    /' >&2
+  # Keyed on yazi's own report, not on a guess about the file: [open] rules used
+  # to take 'name' and 'run', and now take 'url' (or 'mime') plus 'use', which
+  # names an entry under [opener]. Which field yazi names first varies with the
+  # rule, so match the legacy key it quotes back as well as either complaint.
+  if grep -qE 'name[[:space:]]*=|missing field `use`|`url` or `mime`' <<<"$err"; then
+    cat >&2 <<'EOF'
+
+    yazi renamed the [open] rule keys, so a rule like
+
+        { name = "*.srt", run = "code" }
+
+    needs both keys changed, plus the opener it now points at:
+
+        [opener]
+        code = [ { run = 'code "$@"', orphan = true, desc = "VS Code" } ]
+
+        [open]
+        prepend_rules = [ { url = "*.srt", use = "code" } ]
+EOF
+  fi
+  info "or move it aside and re-run this task to use the helper's config instead"
+}
+
 # Write a minimal yazi.toml that overrides the 'edit' opener to use $EDITOR
 # (falling back to micro). Only writes if no config exists or the existing
 # one carries our marker — never clobbers a hand-written yazi.toml.
@@ -334,6 +379,7 @@ configure_yazi_editor() {
   mkdir -p "$(dirname "$cfg")"
   if [[ -f "$cfg" ]] && ! grep -qF "# linux.sh: yazi config" "$cfg"; then
     warn "$cfg exists and was not written by linux.sh; skipping"
+    report_yazi_config_error "$cfg"
     return 0
   fi
   cat > "$cfg" <<'EOF'
