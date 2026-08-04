@@ -40,6 +40,7 @@ HEIGHT_FRAC = float(os.environ.get("LINUXHELPER_HEIGHT", "0.6"))
 MIN_W, MIN_H = 54, 14
 
 PAD = 2  # horizontal padding inside the border
+RADIO_INDENT = 7  # radio sets and their heading sit deeper than checkboxes
 
 # Labels are written with typographic characters; on a terminal that can't do
 # UTF-8 they'd be dropped and leave holes ("alias  m   micro"), so fold them.
@@ -84,6 +85,11 @@ class Group:
     note: str = ""
     probe: str = ""  # task id whose state decides the group's installed tag
     items: list = field(default_factory=list)
+
+
+# Heading shown above each radio set, so the members can be labelled with just
+# the choice ("off", "resume last session") instead of repeating the setting.
+RADIO_TITLES = {"zj": "auto-start", "at": "shell wiring"}
 
 
 # A terminfo entry for $TERM has to exist locally or curses won't start at all.
@@ -157,11 +163,11 @@ def manifest():
              requires="zellij.install"),
         Item("zth.install", "zellij", "zth · theme switcher", default=True,
              requires="zellij.install", tag="install"),
-        Item("zellij.autostart.off", "zellij", "auto-start · off",
+        Item("zellij.autostart.off", "zellij", "off",
              radio="zj", requires="zellij.install", tag="none"),
-        Item("zellij.autostart.reconnect", "zellij", "auto-start · resume last session",
+        Item("zellij.autostart.reconnect", "zellij", "resume last session",
              radio="zj", requires="zellij.install", tag="none"),
-        Item("zellij.autostart.new", "zellij", "auto-start · fresh session each shell",
+        Item("zellij.autostart.new", "zellij", "fresh session each shell",
              radio="zj", requires="zellij.install", tag="none"),
 
         Item("yazi.install", "yazi", "install / update", default=True, tag="install"),
@@ -173,9 +179,9 @@ def manifest():
         Item("aliastui.install", "aliastui", "install / update", default=True, tag="install"),
         Item("aliastui.alias", "aliastui", "alias  a → aliastui", default=True,
              requires="aliastui.install"),
-        Item("aliastui.shell.off", "aliastui", "shell wiring · off",
+        Item("aliastui.shell.off", "aliastui", "off",
              radio="at", requires="aliastui.install", tag="none"),
-        Item("aliastui.shell", "aliastui", "shell wiring · 'aliases' command",
+        Item("aliastui.shell", "aliastui", "on — the 'aliases' command",
              radio="at", requires="aliastui.install", tag="none"),
     ]
     groups = [
@@ -312,20 +318,30 @@ class Picker:
         try:
             curses.start_color()
             curses.use_default_colors()
-            curses.init_pair(1, curses.COLOR_CYAN, -1)    # border / accent
-            curses.init_pair(2, curses.COLOR_GREEN, -1)   # done / ticked
-            curses.init_pair(3, curses.COLOR_YELLOW, -1)  # pending
+            curses.init_pair(1, curses.COLOR_CYAN, -1)     # border / accent
+            curses.init_pair(2, curses.COLOR_GREEN, -1)    # state: done
+            curses.init_pair(3, curses.COLOR_YELLOW, -1)   # state: pending
+            # Toggles are actions, not state, so they get their own colour
+            # rather than reusing the green/yellow of the right-hand tags.
+            curses.init_pair(4, curses.COLOR_MAGENTA, -1)  # checkbox mark
         except curses.error:
             pass
 
     # ---------- model ----------
 
     def build_rows(self):
+        """Flatten the manifest into display rows. Each radio set gets a heading
+        row above it, so its members read as one setting's choices rather than a
+        run of unrelated checkboxes."""
         for i, g in enumerate(self.groups):
             if i:
                 self.rows.append(("gap", None))
             self.rows.append(("group", g))
+            seen_radios = set()
             for it in g.items:
+                if it.radio and it.radio not in seen_radios:
+                    seen_radios.add(it.radio)
+                    self.rows.append(("sub", RADIO_TITLES.get(it.radio, it.radio)))
                 self.rows.append(("item", it))
 
     def reset_selection(self):
@@ -546,6 +562,11 @@ class Picker:
 
         if kind == "gap":
             return
+        if kind == "sub":  # heading above a radio set
+            self.addstr(y, x, " " * width, attr)
+            self.addstr(y, x + RADIO_INDENT, f"{payload}:"[: width - RADIO_INDENT - 1],
+                        attr | curses.A_DIM)
+            return
         if kind == "group":
             text = payload.label
             if payload.note:
@@ -560,12 +581,22 @@ class Picker:
             return
 
         item = payload
-        box = f"[{self.mark}]" if item.on else "[ ]"
+        # A radio sits one level deeper, under its heading, and wears round
+        # brackets so it reads as one-of-many rather than an independent tick.
+        box_x = x + (RADIO_INDENT if item.radio else 3)
+        left, right = ("(", ")") if item.radio else ("[", "]")
+        mark_colour = curses.color_pair(1 if item.radio else 4) | curses.A_BOLD
         self.addstr(y, x, " " * width, attr)
-        self.addstr(y, x + 3, box, attr | (curses.color_pair(2) if item.on else curses.A_DIM))
+        self.addstr(y, box_x, left, attr | curses.A_DIM)
+        self.addstr(y, box_x + 1, self.mark if item.on else " ",
+                    attr | (mark_colour if item.on else 0))
+        self.addstr(y, box_x + 2, right, attr | curses.A_DIM)
+
         tag, tattr = self.state_tag(item)
-        room = width - 8 - (len(tag) + 2 if tag else 0)
-        self.addstr(y, x + 7, item.label[:room], attr | (curses.A_BOLD if item.on else 0))
+        label_x = box_x + 4
+        room = width - (label_x - x) - 1 - (len(tag) + 2 if tag else 0)
+        self.addstr(y, label_x, item.label[:max(0, room)],
+                    attr | (curses.A_BOLD if item.on else 0))
         if tag:
             self.addstr(y, x + width - 1 - len(tag), tag, attr | tattr)
 
@@ -630,7 +661,7 @@ class Picker:
         i = self.cursor
         for _ in range(n):
             i = (i + delta) % n
-            if self.rows[i][0] != "gap":
+            if self.rows[i][0] not in ("gap", "sub"):
                 self.cursor = i
                 return
 

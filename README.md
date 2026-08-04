@@ -18,13 +18,20 @@ Linux it installs from upstream releases; on macOS it installs via Homebrew.
 │    [×] install / update                            │
 │    [×] rebind Ctrl+q/s → Ctrl+Shift       not set  │
 │    [×] zth · theme switcher               missing  │
-│    [×] auto-start · off                            │
-│    [ ] auto-start · resume last session            │
-│    [ ] auto-start · fresh session each shell       │
+│        auto-start:                                 │
+│        (×) off                                     │
+│        ( ) resume last session                     │
+│        ( ) fresh session each shell                │
 │                                                    ▾
 │ space toggle · a all · n none · enter install · q   │
 ╰────────────────────────────────────────────────────╯
 ```
+
+Two kinds of toggle, told apart by shape and colour: `[×]` checkboxes in
+magenta are things to *do*, and `(×)` radios in cyan are a setting's current
+*choice*. The green/yellow labels down the right are state, never actions —
+so nothing on the row shares a colour with something it doesn't share a
+meaning with.
 
 The panel is centered and sized to 60% of the terminal (width exactly; height
 is a floor, so a long list grows instead of scrolling needlessly). Override
@@ -34,8 +41,8 @@ with `LINUXHELPER_WIDTH` / `LINUXHELPER_HEIGHT`.
 
 | key | action |
 | --- | --- |
-| `↑` `↓` / `k` `j` | move (a group header counts as a row) |
-| `space` | tick the row — on a group header, the whole group |
+| `↑` `↓` / `k` `j` | move (group headers are rows; radio headings are skipped) |
+| `space` | tick the row — on a group header, that group's checkboxes |
 | `a` / `n` | tick everything / nothing |
 | `r` | back to the recommended set |
 | `u` | check installed tools for updates, and tick the ones behind |
@@ -50,9 +57,10 @@ Rows carry their current state (`installed` / `missing`, `configured` /
 Two details worth knowing:
 
 - **Auto-start rows are radio buttons**, not checkboxes — a shell can't both
-  resume the last zellij session and start a fresh one. They open on the
-  machine's current setting, and only do anything if you move them. Same for
-  aliastui's shell wiring.
+  resume the last zellij session and start a fresh one. They sit indented under
+  their setting's name, open on the machine's current choice, and only do
+  anything if you move them. Same for aliastui's shell wiring. `space` on a
+  group header ticks that group's checkboxes and leaves its radios alone.
 - **Ticking a config row pulls in its install** when the tool is missing (you
   can't set micro's colorscheme without micro), but not when it's already
   installed — so it won't trigger a pointless re-download.
@@ -373,7 +381,8 @@ Then check the two sides agree:
 
 `Item` fields: `default` pre-ticks it when the task isn't done yet; `requires`
 names the install it depends on; `radio` makes it one of a set of mutually
-exclusive states; `tag` picks the right-hand label (`install`, `config`, or
+exclusive states (add the set's heading to `RADIO_TITLES` and label the members
+with just the choice); `tag` picks the right-hand label (`install`, `config`, or
 `none`).
 
 Helpers available:
