@@ -908,8 +908,25 @@ pick_tasks_plain() {
   return 0
 }
 
+# Exit codes from setup_tui.py: 0 = selections made, 1 = user quit, anything
+# else = it couldn't draw (no terminfo entry for $TERM, unusable terminal). Only
+# 1 means "stop" — a failure must not silently end the run, so drop to the plain
+# list and stay there for the rest of the session.
 pick_tasks() {
-  if [[ -n "$TUI_PY" ]]; then pick_tasks_tui; else pick_tasks_plain; fi
+  local out rc=0
+  if [[ -z "$TUI_PY" ]]; then
+    pick_tasks_plain
+    return $?
+  fi
+  out="$(pick_tasks_tui)" || rc=$?
+  case $rc in
+    0) printf '%s' "$out"; return 0 ;;
+    1) return 1 ;;
+    *) warn "the setup TUI could not start (TERM=${TERM:-unset}); using the plain list"
+       TUI_PY=""
+       pick_tasks_plain
+       return $? ;;
+  esac
 }
 
 # Run the selected tasks in TASK_IDS order, keeping going (set -e safe) if one

@@ -97,8 +97,22 @@ bash <(curl -fsSL https://raw.githubusercontent.com/sIRwa2/linuxhelper/main/setu
 ```
 
 `--run` exits non-zero if any task fails, so it's safe to drive from a script.
+
 The picker needs `python3` (curses is stdlib — no pip packages) and a terminal;
-without either, `setup.sh` falls back to a plain numbered list on its own.
+without either, `setup.sh` falls back to a plain numbered list on its own. It
+also falls back rather than failing when the terminal can't run curses at all.
+
+One case worth knowing about: curses needs a local terminfo entry for `$TERM`,
+and terminals that ship their own (kitty's `xterm-kitty`, for instance) usually
+aren't in a server's terminfo database — so SSHing in from one used to be enough
+to break it. The picker now retries with a generic entry (`xterm-256color`,
+`xterm`, `vt100`, `ansi`) before giving up. If you'd rather fix it properly at
+the source, either install the entry on the server or copy yours over:
+
+```sh
+apt-get install -y ncurses-term          # on the server
+infocmp -x | ssh server 'tic -x -'       # or push your own entry
+```
 
 ### Hosting it elsewhere
 

@@ -12,7 +12,8 @@ usage: setup_tui.py STATE_FILE OUT_FILE
   OUT_FILE    receives the selected task ids, one per line, in manifest order
               (which is dependency order — installs before their configs)
 
-exit 0 = run what's in OUT_FILE (possibly nothing), 1 = user quit
+exit 0 = run what's in OUT_FILE (possibly nothing), 1 = user quit,
+     2 = bad arguments, 3 = this terminal can't run curses (use a plain list)
 
 Stdlib only (curses), so it runs on a stock python3 with no pip install.
 """
@@ -74,6 +75,55 @@ class Group:
     note: str = ""
     probe: str = ""  # task id whose state decides the group's installed tag
     items: list = field(default_factory=list)
+
+
+# A terminfo entry for $TERM has to exist locally or curses won't start at all.
+# Terminals like kitty and ghostty ship their own entry that servers usually
+# don't have, so an SSH session from one lands here with a $TERM ncurses can't
+# resolve. Retrying with a generic entry costs nothing and beats refusing to
+# draw — we only need boxes, colour and arrow keys.
+FALLBACK_TERMS = ("xterm-256color", "xterm", "vt100", "ansi")
+
+
+class NoTerminal(Exception):
+    """curses can't run here — no usable terminfo entry."""
+
+
+def restore_terminal(screen):
+    """Undo the terminal modes, ignoring failures. A raising cleanup step would
+    mask whatever actually went wrong (nocbreak() hiding a cbreak() error)."""
+    for undo in (lambda: screen.keypad(False), curses.echo, curses.nocbreak,
+                 curses.endwin):
+        try:
+            undo()
+        except Exception:
+            pass
+
+
+def start_curses(run):
+    """curses.wrapper, but with the setup phase separated from the run phase:
+    a terminal that can't be set up raises NoTerminal (the caller falls back to
+    a plain list) while an error from run() is a real bug and propagates."""
+    original = os.environ.get("TERM", "")
+    screen = None
+    for term in [original] + [t for t in FALLBACK_TERMS if t != original]:
+        os.environ["TERM"] = term
+        try:
+            screen = curses.initscr()
+            curses.noecho()
+            curses.cbreak()
+            screen.keypad(True)
+        except curses.error:
+            if screen is not None:
+                restore_terminal(screen)
+                screen = None
+            continue  # unusable with this $TERM — try a generic entry
+        try:
+            return run(screen)
+        finally:
+            restore_terminal(screen)
+    os.environ["TERM"] = original
+    raise NoTerminal(original)
 
 
 def manifest():
@@ -169,7 +219,12 @@ class Picker:
             for it in self.items:
                 it.label = fold_ascii(it.label)
 
-        curses.curs_set(0)
+        # Neither is essential; a terminal that can't hide its cursor or do
+        # colour still gets a usable list.
+        try:
+            curses.curs_set(0)
+        except curses.error:
+            pass
         try:
             curses.start_color()
             curses.use_default_colors()
@@ -475,7 +530,16 @@ def main(argv):
         return picker[0].run()
 
     locale.setlocale(locale.LC_ALL, "")
-    if not curses.wrapper(run):
+    try:
+        chose = start_curses(run)
+    except NoTerminal as exc:
+        # Exit 3 so setup.sh can drop to its plain list instead of reading this
+        # as "the user quit" — and no traceback, it isn't a crash.
+        sys.stderr.write(
+            "setup_tui: no usable terminfo entry for TERM=%s; falling back\n"
+            % (exc.args[0] or "unset"))
+        return 3
+    if not chose:
         return 1
     with open(out_file, "w", encoding="utf-8") as fh:
         for ident in picker[0].selected():
