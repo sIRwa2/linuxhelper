@@ -1,23 +1,79 @@
 # linux.sh
 
 Interactive setup script for fresh Linux machines (primarily Debian) and
-macOS (Apple Silicon). A menu lets you install/configure each tool, so you
-only set up what you want on a given box. On Linux it installs from upstream
-releases; on macOS it installs via Homebrew.
+macOS (Apple Silicon). One checkbox screen lists every install and config
+task, you tick what you want, and it applies the lot in a single pass. On
+Linux it installs from upstream releases; on macOS it installs via Homebrew.
+
+```
+╭─ linux setup ──────────────────────── 11 selected ─╮
+│ debian · apt · bash                                │
+│                                                    │
+│  micro · editor                           missing  │
+│    [×] install / update                            │
+│    [×] colorscheme · clipboard            not set  │
+│    [×] alias  m → micro                   not set  │
+│                                                    │
+│  zellij · multiplexer                     missing  │
+│    [×] install / update                            │
+│    [×] rebind Ctrl+q/s → Ctrl+Shift       not set  │
+│    [×] zth · theme switcher               missing  │
+│    [×] auto-start · off                            │
+│    [ ] auto-start · resume last session            │
+│    [ ] auto-start · fresh session each shell       │
+│                                                    ▾
+│ space toggle · a all · n none · enter install · q   │
+╰────────────────────────────────────────────────────╯
+```
+
+The panel is centered and sized to 60% of the terminal (width exactly; height
+is a floor, so a long list grows instead of scrolling needlessly). Override
+with `LINUXHELPER_WIDTH` / `LINUXHELPER_HEIGHT`.
+
+## Keys
+
+| key | action |
+| --- | --- |
+| `↑` `↓` / `k` `j` | move (a group header counts as a row) |
+| `space` | tick the row — on a group header, the whole group |
+| `a` / `n` | tick everything / nothing |
+| `r` | back to the recommended set |
+| `g` / `G`, `PgUp` / `PgDn` | jump to top / bottom, page |
+| `enter` | apply the ticked tasks |
+| `q` / `Esc` | quit without changing anything |
+
+It opens with the recommended set pre-ticked: everything not already done.
+Rows carry their current state (`installed` / `missing`, `configured` /
+`not set`), so a machine that's fully set up opens with nothing ticked.
+
+Two details worth knowing:
+
+- **Auto-start rows are radio buttons**, not checkboxes — a shell can't both
+  resume the last zellij session and start a fresh one. They open on the
+  machine's current setting, and only do anything if you move them. Same for
+  aliastui's shell wiring.
+- **Ticking a config row pulls in its install** when the tool is missing (you
+  can't set micro's colorscheme without micro), but not when it's already
+  installed — so it won't trigger a pointless re-download.
 
 ## Options
 
-The script currently prompts for:
+The tasks on offer:
 
 - **micro** — install the [micro](https://micro-editor.github.io/) editor
 - **micro theme** — set colorscheme to `simple` and clipboard to `terminal`
 - **zellij** — install the [zellij](https://zellij.dev/) terminal multiplexer
+- **zellij keybinds** — move `Ctrl+q`/`Ctrl+s` to `Ctrl+Shift`
 - **zellij auto-start** — launch zellij on interactive shell start
+- **zth** — zellij theme switcher with live previews
 - **yazi** — install the [yazi](https://yazi-rs.github.io/) file manager
 - **yazi editor** — set yazi's `edit` opener to `$EDITOR` (falls back to micro)
-- **aliastui** — install the aliastui shell-alias TUI editor (also adds
-  `alias a='aliastui'`)
+- **yazi alias** — `y` wrapper that cd's to yazi's last directory on quit
+- **aliastui** — install the aliastui shell-alias TUI editor
 - **aliastui shell** — wire the `aliases` command into your shell rc
+
+Each tool's **install / update** row does both: it installs when missing, and
+fetches the latest release when already present (`brew upgrade` on macOS).
 
 All shorthand aliases (`m`, `y`, …) live in one shared alias file
 (`~/.bash_aliases` / `~/.zsh_aliases`) that the helper sources from your rc —
@@ -30,6 +86,19 @@ it edits that same file.
 ```sh
 bash <(curl -fsSL https://raw.githubusercontent.com/sIRwa2/linuxhelper/main/setup.sh)
 ```
+
+### Without the TUI
+
+```sh
+./setup.sh --list-tasks          # the task ids
+./setup.sh --state               # each id with 'done' or 'todo'
+./setup.sh --run micro.install micro.alias
+./setup.sh --all                 # everything except the auto-start radios
+```
+
+`--run` exits non-zero if any task fails, so it's safe to drive from a script.
+The picker needs `python3` (curses is stdlib — no pip packages) and a terminal;
+without either, `setup.sh` falls back to a plain numbered list on its own.
 
 ### Hosting it elsewhere
 
@@ -81,8 +150,8 @@ bash <(curl -fsSL https://raw.githubusercontent.com/sIRwa2/linuxhelper/main/setu
 ```
 
 Alpine isn't Debian-like, so the script prints a "non-debian system" warning
-and asks you to confirm before showing the menu — answer `y`. Everything else
-(`jq`, `python3`, `unzip`) is installed on demand via `apk`.
+and asks you to confirm before showing the task list — answer `y`. Everything
+else (`jq`, `python3`, `unzip`) is installed on demand via `apk`.
 
 ## What it does
 
@@ -91,7 +160,10 @@ On run it:
 1. Detects the OS and package manager (Homebrew on macOS; apt / dnf / pacman /
    zypper / apk on Linux).
 2. Warns if not Debian-like (Linux) or not Apple Silicon (macOS).
-3. Shows a menu — pick a tool, then install/configure it.
+3. Probes what's already installed/configured, opens the checkbox panel, then
+   runs whatever you ticked — in dependency order, installs before configs.
+   A failed task warns and the rest still run; the tally is printed at the end
+   and you land back on the panel with the states refreshed.
 
 On macOS, micro / zellij / yazi are installed with `brew install` (no sudo);
 shell additions go to `~/.zshrc` (the default macOS login shell) instead of
@@ -115,9 +187,15 @@ Current tasks:
   multiplexer to `/usr/local/bin/zellij` from the latest GitHub release
   (x86_64 and aarch64).
 - **zellij auto-start** — appends a guarded block to `~/.bashrc` or
-  `~/.zshrc` that launches zellij on interactive shell start. Set
-  `ZELLIJ_AUTO_ATTACH=true` to reuse an existing session, or
-  `ZELLIJ_AUTO_EXIT=true` to exit the shell when zellij detaches.
+  `~/.zshrc` that launches zellij on interactive shell start, either resuming
+  your most recent session or starting a fresh one. Switching between the two
+  rewrites the block rather than stacking a second one; the "off" position
+  strips it. Export `ZELLIJ_AUTOSTART_MODE=new|reconnect` to override
+  per-shell, or `ZELLIJ_AUTO_EXIT=true` to exit the shell on detach.
+- **zellij keybinds** — moves `Ctrl+q` (quit) and `Ctrl+s` (scroll mode, which
+  many terminals swallow as XOFF) to `Ctrl+Shift`, editing the existing
+  `keybinds` block in place since zellij honours only the first one. Backs up
+  the old config to `config.kdl.linuxsh.bak`.
 - **yazi** — installs the [yazi](https://yazi-rs.github.io/) file manager
   and its `ya` plugin CLI to `/usr/local/bin/` from the latest GitHub
   release (x86_64 and aarch64). Installs `unzip` if missing.
@@ -138,17 +216,17 @@ Current tasks:
   `/usr/local/bin/aliastui`. The script (`aliastui.py`) is vendored in this
   repo and fetched from the helper's own raw URL. Installs `python3` if
   missing (curses is part of the stdlib); no Homebrew formula, so macOS
-  installs the same way. On install it also adds `alias a='aliastui'` to the
-  shared alias file (same mechanism as the micro alias); available as a
-  standalone menu action too.
+  installs the same way.
+- **aliastui alias** — adds `alias a='aliastui'` to the shared alias file
+  (same mechanism as the micro alias).
 - **aliastui shell** — runs `aliastui install`, which adds an idempotent
   block to `~/.bashrc` / `~/.zshrc` defining the `aliases` command (opens
   the editor, then re-sources your alias file). If the helper already added
   its own `# linux.sh: source aliases` block, aliastui detects it and skips
   the duplicate startup `source` line, keeping only the `aliases` launcher.
-  "Remove shell wiring" runs `aliastui uninstall` to strip that block.
+  Moving the row to "off" runs `aliastui uninstall` to strip that block.
 - **zth** — installs `zth`, a Zellij theme switcher with live color previews,
-  to `/usr/local/bin/zth` (from the zellij menu). Vendored in this repo like
+  to `/usr/local/bin/zth` (listed under zellij). Vendored in this repo like
   aliastui. See [Using zth](#using-zth).
 
 ## Using zth
@@ -180,17 +258,47 @@ with inline color swatches and prompts for a theme number.
 
 ## Adding a task
 
-In `setup.sh`, write an idempotent function and call it from `main`:
+A task is a bash function in `setup.sh` plus a row in the picker's manifest.
+`setup.sh` owns *what a task does* and *whether it's already done*;
+`setup_tui.py` owns *how it's presented*. They're joined by the task id.
+
+1. Write an idempotent function in `setup.sh`:
+
+   ```sh
+   install_git() {
+     command -v git >/dev/null && { ok "git present"; return; }
+     pkg_install git
+   }
+   ```
+
+2. Register the id in the three places in `setup.sh` — the `TASK_IDS` array
+   (run order: installs before the configs that need them), `task_done` (the
+   predicate behind the `installed`/`configured` tag), and `task_run`:
+
+   ```sh
+   TASK_IDS=( ... git.install )
+   # in task_done:  git.install) command -v git >/dev/null 2>&1 ;;
+   # in task_run:   git.install) install_git ;;
+   ```
+
+3. Add the row to `manifest()` in `setup_tui.py`:
+
+   ```python
+   Item("git.install", "git", "install / update", default=True, tag="install"),
+   # plus a Group("git", "git", "version control", probe="git.install")
+   ```
+
+Then check the two sides agree:
 
 ```sh
-install_git() {
-  command -v git >/dev/null && { ok "git present"; return; }
-  pkg_install git
-}
-
-# in main:
-prompt_yn "install git?" y && install_git
+./setup.sh --check-tasks       # ok task lists agree (17 tasks)
+./setup.sh --run git.install   # try it without the TUI
 ```
+
+`Item` fields: `default` pre-ticks it when the task isn't done yet; `requires`
+names the install it depends on; `radio` makes it one of a set of mutually
+exclusive states; `tag` picks the right-hand label (`install`, `config`, or
+`none`).
 
 Helpers available:
 
@@ -200,6 +308,10 @@ Helpers available:
 - `prompt_yn "question" [y|n]` — yes/no prompt; second arg is the default.
 - `info` / `ok` / `warn` / `err` / `step` — coloured output helpers.
 - `$SUDO` — `sudo` when not root, empty when root.
+- `tool_install name fn` — install `name` via `fn`, or update it if present.
+- `vendored_install name fn` — same, for the single-file helpers in this repo.
+- `obtain_raw file dest` — resolve a vendored file to `$RAW_PATH`, preferring
+  the local copy and downloading from `GITEA_BASE` only when there isn't one.
 
 ## Updating
 
@@ -211,6 +323,11 @@ git commit -m "add <task>"
 git push
 ```
 
-The aliastui TUI itself is vendored here as `aliastui.py` (this repo is its
-source of truth). To change aliastui, edit `aliastui.py`, commit, and push —
-the `install aliastui` task fetches it from this repo's raw URL.
+Three files are vendored here (this repo is their source of truth) and fetched
+from its raw URL when there's no local clone to read them from:
+
+- `setup_tui.py` — the checkbox picker `setup.sh` runs
+- `aliastui.py` — installed as `aliastui`
+- `zth` — installed as `zth`
+
+To change any of them, edit, commit, and push.

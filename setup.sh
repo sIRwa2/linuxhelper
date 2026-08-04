@@ -398,7 +398,8 @@ EOF
 # Depends only on python3 (curses is stdlib). Fetched from GITEA_BASE.
 
 install_aliastui() {
-  if command -v aliastui >/dev/null 2>&1; then
+  local force=0; [[ "${1:-}" == force ]] && force=1
+  if [[ $force -eq 0 ]] && command -v aliastui >/dev/null 2>&1; then
     ok "aliastui already installed ($(aliastui --version 2>/dev/null))"
     return 0
   fi
@@ -415,7 +416,6 @@ install_aliastui() {
   $sudo_cmd install -m 0755 "$RAW_PATH" "$dest_dir/aliastui"
   rm -f "$tmp"
   ok "aliastui installed to $dest_dir/aliastui"
-  configure_aliastui_alias
 }
 
 # Add 'alias a=aliastui' to the shared alias file (same mechanism as the
@@ -655,7 +655,8 @@ EOF
 # Fetched from GITEA_BASE.
 
 install_zth() {
-  if command -v zth >/dev/null 2>&1; then
+  local force=0; [[ "${1:-}" == force ]] && force=1
+  if [[ $force -eq 0 ]] && command -v zth >/dev/null 2>&1; then
     ok "zth already installed"
     return 0
   fi
@@ -673,39 +674,7 @@ install_zth() {
   ok "zth installed to $dest_dir/zth"
 }
 
-# ---------- menu ----------
-# Read a single menu choice from /dev/tty (so `curl ... | bash` still works).
-prompt_choice() {
-  local answer
-  printf '%s%s%s ' "$c_bold" "$1" "$c_reset" >/dev/tty
-  read -r answer </dev/tty || answer=""
-  printf '%s' "$answer"
-}
-
-# Pause so task output stays on screen before the menu redraws.
-pause() {
-  printf '\n%spress enter to continue%s' "$c_blue" "$c_reset" >/dev/tty
-  read -r _ </dev/tty || true
-}
-
-# Mark installed/missing next to a tool name in menus.
-status_tag() {
-  if command -v "$1" >/dev/null 2>&1; then
-    printf '%s[installed]%s' "$c_green" "$c_reset"
-  else
-    printf '%s[missing]%s' "$c_yellow" "$c_reset"
-  fi
-}
-
-# Tag for a config item: [configured] if the predicate succeeds, else [not set].
-setting_tag() {
-  if "$@" >/dev/null 2>&1; then
-    printf '%s[configured]%s' "$c_green" "$c_reset"
-  else
-    printf '%s[not set]%s' "$c_yellow" "$c_reset"
-  fi
-}
-
+# ---------- task state ----------
 # Predicates: do our settings already exist? (mirror the markers/keys the
 # configure_* tasks write, so detection survives even if the tool is missing.)
 micro_theme_set()  { grep -q '"colorscheme"'                "$HOME/.config/micro/settings.json" 2>/dev/null; }
@@ -725,8 +694,49 @@ zellij_quit_set()      { local c="$HOME/.config/zellij/config.kdl"; grep -qE 'bi
 aliastui_shell_set()   { local rc; rc="$(_login_rc)" || return 1; grep -qF "# --- aliastui ---" "$rc" 2>/dev/null; }
 aliastui_alias_set()   { local af; af="$(_alias_file)" || return 1; grep -qE "^alias a=" "$af" 2>/dev/null; }
 
-# Run a task, keeping the menu alive even if it fails (set -e safe).
-run_task() { "$@" || warn "task did not complete"; pause; }
+# Every selectable task, in the order they must run — a tool's install comes
+# before the configs that need it. This list is the contract with setup_tui.py;
+# `setup.sh --check-tasks` fails loudly if the two ever drift apart.
+TASK_IDS=(
+  micro.install micro.theme micro.alias
+  zellij.install zellij.keybinds zth.install
+  zellij.autostart.off zellij.autostart.reconnect zellij.autostart.new
+  yazi.install yazi.opener yazi.alias
+  aliastui.install aliastui.alias aliastui.shell.off aliastui.shell
+)
+
+# Radio tasks are mutually exclusive shell-startup states, so 'select all' must
+# leave them alone rather than picking one for you.
+is_radio_task() {
+  case "$1" in
+    zellij.autostart.*|aliastui.shell|aliastui.shell.off) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# Is a task already satisfied? Drives the [installed]/[configured] tags in the
+# TUI and which radio position it opens on.
+task_done() {
+  case "$1" in
+    micro.install)              command -v micro    >/dev/null 2>&1 ;;
+    micro.theme)                micro_theme_set ;;
+    micro.alias)                micro_alias_set ;;
+    zellij.install)             command -v zellij   >/dev/null 2>&1 ;;
+    zellij.keybinds)            zellij_quit_set ;;
+    zth.install)                command -v zth      >/dev/null 2>&1 ;;
+    zellij.autostart.off)       ! zellij_mode >/dev/null 2>&1 ;;
+    zellij.autostart.reconnect) zellij_reconnect_set ;;
+    zellij.autostart.new)       zellij_new_set ;;
+    yazi.install)               command -v yazi     >/dev/null 2>&1 ;;
+    yazi.opener)                yazi_editor_set ;;
+    yazi.alias)                 yazi_alias_set ;;
+    aliastui.install)           command -v aliastui >/dev/null 2>&1 ;;
+    aliastui.alias)             aliastui_alias_set ;;
+    aliastui.shell)             aliastui_shell_set ;;
+    aliastui.shell.off)         ! aliastui_shell_set ;;
+    *) return 1 ;;
+  esac
+}
 
 # Print a tool's version string (one line). micro uses `-version`; the rest --version.
 _tool_version() {
@@ -736,14 +746,9 @@ _tool_version() {
   esac
 }
 
-# Re-install a single tool to the latest version and report the change. Skips
-# tools that aren't installed yet (install them from their own menu first).
+# Re-install a single tool to the latest version and report the change.
 update_tool() {
   local name="$1" fn="$2" old new
-  if ! command -v "$name" >/dev/null 2>&1; then
-    info "$name not installed — skipping"
-    return 0
-  fi
   old="$(_tool_version "$name")"
   step "updating $name (current: ${old:-unknown})"
   if ! "$fn" force; then
@@ -758,117 +763,241 @@ update_tool() {
   fi
 }
 
-# Check for and install the latest micro/zellij/yazi. On Linux this re-fetches
-# each project's "latest" release and overwrites the binary; on macOS it runs
-# `brew upgrade`. Only touches tools that are already installed.
-update_tools() {
-  local any=0 t
-  for t in micro zellij yazi; do
-    if command -v "$t" >/dev/null 2>&1; then any=1; fi
+# One "install / update" checkbox covers both cases: install when missing, fetch
+# the latest release when already present.
+tool_install() {
+  local name="$1" fn="$2"
+  [[ "$PKG_MGR" == brew ]] && pkg_update   # refresh formulae once before an upgrade
+  if command -v "$name" >/dev/null 2>&1; then
+    update_tool "$name" "$fn"
+  else
+    "$fn"
+  fi
+}
+
+# Same idea for the helpers vendored in this repo (aliastui, zth): they are
+# single files, so "update" just overwrites with the current copy. zth has no
+# --version to diff, so report the refresh plainly instead.
+vendored_install() {
+  local name="$1" fn="$2"
+  if command -v "$name" >/dev/null 2>&1; then
+    step "refreshing $name"
+    "$fn" force
+  else
+    "$fn"
+  fi
+}
+
+# Run one task by id. Every id in TASK_IDS must appear here.
+task_run() {
+  case "$1" in
+    micro.install)              tool_install micro  install_micro ;;
+    micro.theme)                configure_micro_theme simple ;;
+    micro.alias)                configure_micro_alias ;;
+    zellij.install)             tool_install zellij install_zellij ;;
+    zellij.keybinds)            configure_zellij_quit ;;
+    zth.install)                vendored_install zth install_zth ;;
+    zellij.autostart.off)       disable_zellij_autostart ;;
+    zellij.autostart.reconnect) configure_zellij_autostart reconnect ;;
+    zellij.autostart.new)       configure_zellij_autostart new ;;
+    yazi.install)               tool_install yazi   install_yazi ;;
+    yazi.opener)                configure_yazi_editor ;;
+    yazi.alias)                 configure_yazi_alias ;;
+    aliastui.install)           vendored_install aliastui install_aliastui ;;
+    aliastui.alias)             configure_aliastui_alias ;;
+    aliastui.shell)             configure_aliastui_shell ;;
+    aliastui.shell.off)         remove_aliastui_shell ;;
+    *) err "unknown task: $1"; return 1 ;;
+  esac
+}
+
+# The machine summary shown under the panel title.
+state_subtitle() {
+  printf '%s %s %s %s %s' "${DISTRO_ID:-unknown}" "·" "${PKG_MGR:-no pkg manager}" "·" \
+    "$(basename "${SHELL:-sh}")"
+}
+
+# The TSV setup_tui.py reads: a '# subtitle' line, then one "id<TAB>state" row
+# per task.
+emit_state() {
+  local id
+  printf '# %s\n' "$(state_subtitle)"
+  for id in "${TASK_IDS[@]}"; do
+    if task_done "$id"; then
+      printf '%s\tdone\n' "$id"
+    else
+      printf '%s\ttodo\n' "$id"
+    fi
   done
-  if [[ $any -eq 0 ]]; then
-    warn "none of micro/zellij/yazi are installed yet — install them first"
+}
+
+# Everything except the mutually exclusive shell-startup radios — what --all
+# runs, and what the TUI's 'a' key ticks.
+default_task_ids() {
+  local id
+  for id in "${TASK_IDS[@]}"; do
+    is_radio_task "$id" || printf '%s\n' "$id"
+  done
+}
+
+# ---------- picker ----------
+TUI_PY=""
+TUI_TMP=""
+# Keep this status-clean: it runs on EXIT, so a non-zero last command here would
+# become the script's exit code.
+cleanup_tui() { [[ -z "$TUI_TMP" ]] || rm -f "$TUI_TMP"; return 0; }
+trap cleanup_tui EXIT
+
+# Resolve setup_tui.py (local copy when run from a clone, else downloaded) and
+# make sure python3 is present. Returns 1 when we can't run the TUI at all.
+ensure_tui() {
+  [[ -r /dev/tty ]] || { warn "no terminal available; falling back to the plain list"; return 1; }
+  if ! command -v python3 >/dev/null 2>&1; then
+    info "installing python3 (needed by the setup TUI)"
+    pkg_install python3 || { warn "could not install python3; falling back to the plain list"; return 1; }
+  fi
+  TUI_TMP="$(mktemp)"
+  obtain_raw "setup_tui.py" "$TUI_TMP" || { warn "could not obtain setup_tui.py; falling back to the plain list"; return 1; }
+  TUI_PY="$RAW_PATH"
+}
+
+# Show the TUI and echo the chosen task ids, one per line. Returns 1 if the user
+# quit. curses needs a real terminal on stdin AND stdout, which the `curl | bash`
+# pipe does not provide — hence the /dev/tty redirects.
+pick_tasks_tui() {
+  local state_file out_file rc=0
+  state_file="$(mktemp)"; out_file="$(mktemp)"
+  emit_state >"$state_file"
+  python3 "$TUI_PY" "$state_file" "$out_file" </dev/tty >/dev/tty 2>/dev/tty || rc=$?
+  [[ $rc -eq 0 ]] && cat "$out_file"
+  rm -f "$state_file" "$out_file"
+  return $rc
+}
+
+# Fallback picker for hosts without python3: the same tasks as a flat numbered
+# list, chosen in one shot. Echoes the selected ids; returns 1 on quit.
+pick_tasks_plain() {
+  local i id ans tok sel=()
+  {
+    printf '\n%stasks%s  (%s)\n' "$c_bold" "$c_reset" "$(state_subtitle)"
+    i=1
+    for id in "${TASK_IDS[@]}"; do
+      if task_done "$id"; then
+        printf '  %2d) %-30s %s[done]%s\n' "$i" "$id" "$c_green" "$c_reset"
+      else
+        printf '  %2d) %s\n' "$i" "$id"
+      fi
+      i=$((i + 1))
+    done
+    printf '\nenter numbers (space separated), "all", or "q" to quit\n'
+    printf '%sselect:%s ' "$c_bold" "$c_reset"
+  } >/dev/tty
+  read -r ans </dev/tty || ans=""
+  case "$ans" in
+    q|Q|"") return 1 ;;
+    all|ALL) default_task_ids; return 0 ;;
+  esac
+  for tok in $ans; do
+    if [[ "$tok" =~ ^[0-9]+$ ]] && [[ "$tok" -ge 1 && "$tok" -le ${#TASK_IDS[@]} ]]; then
+      sel+=("${TASK_IDS[$((tok - 1))]}")
+    else
+      warn "ignoring '$tok'"
+    fi
+  done
+  [[ ${#sel[@]} -gt 0 ]] && printf '%s\n' "${sel[@]}"
+  return 0
+}
+
+pick_tasks() {
+  if [[ -n "$TUI_PY" ]]; then pick_tasks_tui; else pick_tasks_plain; fi
+}
+
+# Run the selected tasks in TASK_IDS order, keeping going (set -e safe) if one
+# fails, then report the tally.
+run_selected() {
+  local id done_n=0 fail_n=0
+  for id in "$@"; do
+    if task_run "$id"; then
+      done_n=$((done_n + 1))
+    else
+      warn "$id did not complete"
+      fail_n=$((fail_n + 1))
+    fi
+  done
+  if [[ $fail_n -eq 0 ]]; then
+    step "$(printf 'done — %d task(s) applied' "$done_n")"
     return 0
   fi
-  [[ "$PKG_MGR" == brew ]] && pkg_update   # refresh brew formulae once before upgrades
-  update_tool micro  install_micro
-  update_tool zellij install_zellij
-  update_tool yazi   install_yazi
-}
-
-menu_micro() {
-  while :; do
-    step "micro  $(status_tag micro)"
-    {
-      printf '  1) install micro\n'
-      printf '  2) set colorscheme + clipboard          %s\n' "$(setting_tag micro_theme_set)"
-      printf "  3) add 'alias m=micro' to alias file     %s\n" "$(setting_tag micro_alias_set)"
-      printf '  b) back\n'
-    } >/dev/tty
-    case "$(prompt_choice 'choice:')" in
-      1) run_task install_micro ;;
-      2) run_task configure_micro_theme simple ;;
-      3) run_task configure_micro_alias ;;
-      b|B|"") return ;;
-      q|Q) exit 0 ;;
-      *) warn "invalid choice" ;;
-    esac
-  done
-}
-
-menu_zellij() {
-  while :; do
-    step "zellij  $(status_tag zellij)"
-    {
-      printf '  1) install zellij\n'
-      printf '  2) auto-start: fresh session each terminal    %s\n' "$(setting_tag zellij_new_set)"
-      printf '  3) auto-start: reconnect to last session      %s\n' "$(setting_tag zellij_reconnect_set)"
-      printf '  4) disable auto-start\n'
-      printf '  5) rebind Ctrl+q/Ctrl+s -> Ctrl+Shift+q/s     %s\n' "$(setting_tag zellij_quit_set)"
-      printf '  6) install zth (theme switcher + previews)    %s\n' "$(status_tag zth)"
-      printf '  b) back\n'
-    } >/dev/tty
-    case "$(prompt_choice 'choice:')" in
-      1) run_task install_zellij ;;
-      2) run_task configure_zellij_autostart new ;;
-      3) run_task configure_zellij_autostart reconnect ;;
-      4) run_task disable_zellij_autostart ;;
-      5) run_task configure_zellij_quit ;;
-      6) run_task install_zth ;;
-      b|B|"") return ;;
-      q|Q) exit 0 ;;
-      *) warn "invalid choice" ;;
-    esac
-  done
-}
-
-menu_yazi() {
-  while :; do
-    step "yazi  $(status_tag yazi)"
-    {
-      printf '  1) install yazi\n'
-      printf '  2) set editor opener (micro / $EDITOR)   %s\n' "$(setting_tag yazi_editor_set)"
-      printf "  3) add 'y' cd-on-quit wrapper to shell   %s\n" "$(setting_tag yazi_alias_set)"
-      printf '  b) back\n'
-    } >/dev/tty
-    case "$(prompt_choice 'choice:')" in
-      1) run_task install_yazi ;;
-      2) run_task configure_yazi_editor ;;
-      3) run_task configure_yazi_alias ;;
-      b|B|"") return ;;
-      q|Q) exit 0 ;;
-      *) warn "invalid choice" ;;
-    esac
-  done
-}
-
-menu_aliastui() {
-  while :; do
-    step "aliastui  $(status_tag aliastui)"
-    {
-      printf '  1) install aliastui\n'
-      printf "  2) add 'alias a=aliastui' to alias file  %s\n" "$(setting_tag aliastui_alias_set)"
-      printf "  3) wire up shell ('aliases' command)     %s\n" "$(setting_tag aliastui_shell_set)"
-      printf '  4) remove shell wiring\n'
-      printf '  b) back\n'
-    } >/dev/tty
-    case "$(prompt_choice 'choice:')" in
-      1) run_task install_aliastui ;;
-      2) run_task configure_aliastui_alias ;;
-      3) run_task configure_aliastui_shell ;;
-      4) run_task remove_aliastui_shell ;;
-      b|B|"") return ;;
-      q|Q) exit 0 ;;
-      *) warn "invalid choice" ;;
-    esac
-  done
+  step "$(printf 'done — %d applied, %d failed' "$done_n" "$fail_n")"
+  return 1   # so --run is usable from a script
 }
 
 # ---------- main ----------
+usage() {
+  cat <<'EOF'
+usage: setup.sh [options]
+
+With no options: opens the checkbox TUI, then applies everything you ticked.
+
+  --run ID...     apply these task ids non-interactively (see --list-tasks)
+  --all           apply every task except the shell-startup radios
+  --list-tasks    print the task ids
+  --state         print each task id with 'done' or 'todo'
+  --check-tasks   verify setup.sh and setup_tui.py agree on the task list
+  -h, --help      this text
+
+env:
+  GITEA_BASE          raw base URL to fetch vendored files from
+  LINUXHELPER_WIDTH   panel width as a fraction of the terminal (default 0.6)
+  LINUXHELPER_HEIGHT  panel height floor, same units (default 0.6)
+EOF
+}
+
+# Confirm setup_tui.py's manifest covers exactly TASK_IDS — cheap insurance
+# against a task being added to one side only.
+check_tasks() {
+  local tmp diff_out
+  tmp="$(mktemp)"
+  if [[ -f "$SCRIPT_DIR/setup_tui.py" ]]; then
+    TUI_PY="$SCRIPT_DIR/setup_tui.py"
+  else
+    obtain_raw "setup_tui.py" "$tmp" || { rm -f "$tmp"; return 1; }
+    TUI_PY="$RAW_PATH"
+  fi
+  if ! diff_out="$(diff <(printf '%s\n' "${TASK_IDS[@]}" | sort) \
+                        <(python3 "$TUI_PY" --list-tasks | sort))"; then
+    err "task lists differ between setup.sh and setup_tui.py:"
+    printf '%s\n' "$diff_out" >&2
+    rm -f "$tmp"
+    return 1
+  fi
+  rm -f "$tmp"
+  ok "task lists agree (${#TASK_IDS[@]} tasks)"
+}
+
 main() {
+  local mode="tui" ids=() line sel
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -h|--help)     usage; return 0 ;;
+      --list-tasks)  printf '%s\n' "${TASK_IDS[@]}"; return 0 ;;
+      --state)       detect_distro >/dev/null 2>&1; emit_state; return 0 ;;
+      --check-tasks) mode="check" ;;
+      --all)         mode="run"; while IFS= read -r line; do ids+=("$line"); done < <(default_task_ids) ;;
+      --run)         mode="run"; shift; ids+=("$@"); break ;;
+      *)             err "unknown option: $1"; usage >&2; return 2 ;;
+    esac
+    shift
+  done
+
   step "linux.sh setup"
   detect_distro
   resolve_gitea_base
+
+  if [[ "$mode" == "check" ]]; then
+    check_tasks
+    return
+  fi
 
   if [[ -z "$PKG_MGR" ]]; then
     if [[ "$OS" == "Darwin" ]]; then
@@ -883,28 +1012,30 @@ main() {
     prompt_yn "continue anyway?" n || exit 0
   fi
 
-  while :; do
-    step "linux.sh setup — main menu"
-    {
-      printf '  1) micro    %s  (editor)\n'              "$(status_tag micro)"
-      printf '  2) zellij   %s  (terminal multiplexer)\n' "$(status_tag zellij)"
-      printf '  3) yazi     %s  (file manager)\n'         "$(status_tag yazi)"
-      printf '  4) aliastui %s  (shell alias editor)\n'    "$(status_tag aliastui)"
-      printf '  5) check for updates (micro/zellij/yazi)\n'
-      printf '  q) quit\n'
-    } >/dev/tty
-    case "$(prompt_choice 'choice:')" in
-      1) menu_micro ;;
-      2) menu_zellij ;;
-      3) menu_yazi ;;
-      4) menu_aliastui ;;
-      5) run_task update_tools ;;
-      q|Q|"") break ;;
-      *) warn "invalid choice" ;;
-    esac
-  done
+  if [[ "$mode" == "run" ]]; then
+    [[ ${#ids[@]} -gt 0 ]] || { err "--run needs at least one task id"; return 2; }
+    run_selected "${ids[@]}" || return 1
+    return 0
+  fi
 
-  step "done"
+  ensure_tui || true   # TUI_PY stays empty -> pick_tasks uses the plain list
+  local rc=0
+  while :; do
+    sel="$(pick_tasks)" || break     # user quit
+    ids=()
+    while IFS= read -r line; do
+      [[ -n "$line" ]] && ids+=("$line")
+    done <<<"$sel"
+    if [[ ${#ids[@]} -eq 0 ]]; then
+      step "nothing selected"
+      break
+    fi
+    # Keep the loop alive on failure (set -e safe) so one broken task doesn't
+    # drop you out of the picker, but remember it for the exit status.
+    run_selected "${ids[@]}" || rc=1
+    prompt_yn "back to the task list?" y || break
+  done
+  return $rc
 }
 
 main "$@"
