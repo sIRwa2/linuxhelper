@@ -691,7 +691,10 @@ zellij_new_set()       { [[ "$(zellij_mode)" == "new" ]]; }
 zellij_reconnect_set() { [[ "$(zellij_mode)" == "reconnect" ]]; }
 zellij_quit_set()      { local c="$HOME/.config/zellij/config.kdl"; grep -qE 'bind +"Ctrl Shift q" *\{ *Quit' "$c" 2>/dev/null && grep -qE 'bind +"Ctrl Shift s" *\{ *SwitchToMode +"Scroll"' "$c" 2>/dev/null; }
 # aliastui writes its block between '# --- aliastui ---' markers in the rc.
-aliastui_shell_set()   { local rc; rc="$(_login_rc)" || return 1; grep -qF "# --- aliastui ---" "$rc" 2>/dev/null; }
+# Keyed on the block's version marker, not just its begin marker: an rc still
+# carrying an older block reads as not-wired so the task re-runs and rewrites it
+# (v2's aliases() unaliases what you deleted, which v1 couldn't).
+aliastui_shell_set()   { local rc; rc="$(_login_rc)" || return 1; grep -qF "# aliastui shell block v2" "$rc" 2>/dev/null; }
 aliastui_alias_set()   { local af; af="$(_alias_file)" || return 1; grep -qE "^alias a=" "$af" 2>/dev/null; }
 
 # Every selectable task, in the order they must run — a tool's install comes

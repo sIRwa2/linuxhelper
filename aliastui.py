@@ -13,10 +13,16 @@ import shutil
 import sys
 from dataclasses import dataclass
 
-__version__ = "0.3.1"
+__version__ = "0.4.0"
 
 MARK_BEGIN = "# --- aliastui ---"
 MARK_END = "# --- end aliastui ---"
+
+# Bumped whenever the generated rc block changes behaviour, so an rc still
+# carrying an older block is reported as stale and gets rewritten rather than
+# silently keeping the old semantics. v2 added the unalias-what-you-deleted step.
+BLOCK_VERSION = 2
+BLOCK_MARK = f"# aliastui shell block v{BLOCK_VERSION}"
 
 # A terminfo entry for $TERM has to exist on the machine curses runs on, and
 # terminals that ship their own (kitty's xterm-kitty, ghostty's xterm-ghostty)
@@ -177,6 +183,9 @@ class App:
         self.cursor = 0
         self.top = 0
         self.filter = ""
+        # What the shell has already sourced. Anything that's gone by the time
+        # we exit has to be unaliased explicitly — see write_removed().
+        self.initial_names = {a.name for a in self.aliases}
         self.status = f"Loaded {len(self.aliases)} aliases from {path}"
         self.setup_colors()
 
@@ -517,6 +526,26 @@ def launch_command():
     return f"python3 {os.path.abspath(__file__)}"
 
 
+def write_removed(app):
+    """Record which aliases the user deleted, for the aliases() shell function.
+
+    Sourcing the file applies additions and edits, but it cannot remove an alias
+    you deleted: the old definition simply stays defined in the running shell.
+    So when the shell function hands us a path in ALIASTUI_REMOVED_FILE, we list
+    the names that disappeared and it unaliases them before re-sourcing.
+    """
+    path = os.environ.get("ALIASTUI_REMOVED_FILE")
+    if not path or app is None:
+        return
+    gone = sorted(app.initial_names - {a.name for a in app.aliases})
+    try:
+        with open(path, "w", encoding="utf-8") as fh:
+            for name in gone:
+                fh.write(name + "\n")
+    except OSError:
+        pass  # a missing hand-off file only costs us the unalias
+
+
 def shell_block(alias_file, already_sourced=False):
     """The idempotent block we add to the user's rc file.
 
@@ -524,15 +553,31 @@ def shell_block(alias_file, already_sourced=False):
     linux.sh install helper), pass already_sourced=True to drop our top-level
     source line and avoid sourcing it twice on shell start. The re-source inside
     aliases() stays — it's how edits take effect in the current shell.
+
+    aliases() unaliases what you deleted before re-sourcing, because `source`
+    alone can't: it has no way to know a name is gone. Bumping the behaviour of
+    this block means bumping BLOCK_VERSION so an older block is detected as
+    stale and rewritten.
     """
     cmd = launch_command()
     top_source = "" if already_sourced else f'[ -f "{alias_file}" ] && source "{alias_file}"\n'
     return (
         f"{MARK_BEGIN}\n"
+        f"{BLOCK_MARK}\n"
         f"{top_source}"
         "aliases() {\n"
-        f"  {cmd} \"$@\"\n"
-        f'  [ -f "{alias_file}" ] && source "{alias_file}"\n'
+        f'  local __at_file="{alias_file}" __at_gone __at_name\n'
+        '  __at_gone="$(mktemp -t "aliastui-removed.XXXXXX")"\n'
+        f'  ALIASTUI_REMOVED_FILE="$__at_gone" {cmd} "$@"\n'
+        "  # sourcing can add and update aliases but never remove one you\n"
+        "  # deleted, so drop those by name first\n"
+        '  if [ -s "$__at_gone" ]; then\n'
+        '    while IFS= read -r __at_name; do\n'
+        '      [ -n "$__at_name" ] && unalias "$__at_name" 2>/dev/null\n'
+        '    done < "$__at_gone"\n'
+        '  fi\n'
+        '  [ -n "$__at_gone" ] && rm -f -- "$__at_gone"\n'
+        '  [ -f "$__at_file" ] && source "$__at_file"\n'
         "}\n"
         f"{MARK_END}\n"
     )
@@ -604,13 +649,22 @@ def cmd_doctor(args):
     shell = detect_shell()
     alias_file, rc_file = shell_paths(shell)
     n = len(load(alias_file)) if os.path.exists(alias_file) else 0
-    installed = False
+    installed = current = False
     if os.path.exists(rc_file):
         with open(rc_file, "r", encoding="utf-8") as fh:
-            installed = MARK_BEGIN in fh.read()
+            rc_text = fh.read()
+        installed = MARK_BEGIN in rc_text
+        current = BLOCK_MARK in rc_text
+    if not installed:
+        state = "not installed"
+    elif current:
+        state = f"installed (block v{BLOCK_VERSION})"
+    else:
+        # An older block's aliases() can't unalias what you delete.
+        state = "installed but OUTDATED — re-run 'aliastui install'"
     print(f"shell        : {shell}  ($SHELL={os.environ.get('SHELL','?')})")
     print(f"alias file   : {alias_file}  ({n} aliases)")
-    print(f"rc file      : {rc_file}  ({'installed' if installed else 'not installed'})")
+    print(f"rc file      : {rc_file}  ({state})")
     print(f"launcher cmd : {launch_command()}")
     print(f"version      : {__version__}")
     return 0
@@ -621,8 +675,11 @@ def cmd_edit(args):
     if args.file:
         alias_file = args.file
 
+    session = {}
+
     def _run(stdscr):
-        App(stdscr, alias_file).run()
+        session["app"] = App(stdscr, alias_file)
+        session["app"].run()
 
     try:
         start_curses(_run)
@@ -638,8 +695,15 @@ def cmd_edit(args):
             % (exc.args[0] or "unset", alias_file)
         )
         return 3
+    write_removed(session.get("app"))
     print(f"aliastui: aliases stored in {alias_file}")
-    print(f"To use them now in this shell:  source {alias_file}")
+    if not os.environ.get("ALIASTUI_REMOVED_FILE"):
+        # Launched directly, so nothing has updated the calling shell. Point at
+        # `aliases` rather than `source`: sourcing can't remove what you deleted.
+        print("To apply the changes to this shell:  aliases")
+        print(f"  (a plain 'source {alias_file}' adds and updates aliases,")
+        print("   but cannot remove ones you deleted — run 'aliastui install'")
+        print("   if the 'aliases' command isn't set up yet)")
     return 0
 
 

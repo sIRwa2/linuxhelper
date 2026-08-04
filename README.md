@@ -238,11 +238,23 @@ Current tasks:
 - **aliastui alias** — adds `alias a='aliastui'` to the shared alias file
   (same mechanism as the micro alias).
 - **aliastui shell** — runs `aliastui install`, which adds an idempotent
-  block to `~/.bashrc` / `~/.zshrc` defining the `aliases` command (opens
-  the editor, then re-sources your alias file). If the helper already added
-  its own `# linux.sh: source aliases` block, aliastui detects it and skips
-  the duplicate startup `source` line, keeping only the `aliases` launcher.
-  Moving the row to "off" runs `aliastui uninstall` to strip that block.
+  block to `~/.bashrc` / `~/.zshrc` defining the `aliases` command: it opens
+  the editor, unaliases anything you deleted, then re-sources your alias file.
+  If the helper already added its own `# linux.sh: source aliases` block,
+  aliastui detects it and skips the duplicate startup `source` line, keeping
+  only the `aliases` launcher. Moving the row to "off" runs
+  `aliastui uninstall` to strip that block.
+
+  **Use `aliases`, not `aliastui`, to edit them.** A child process can't change
+  its parent shell, so the `aliases` function is what applies your edits to the
+  shell you're sitting in. Sourcing the file — which is all `aliases` used to do
+  — adds and updates aliases but *cannot* remove one you deleted: the old
+  definition stays live until you open a new shell. So the function now asks
+  aliastui which names disappeared and unaliases those first.
+
+  The generated block carries a version marker (`# aliastui shell block v2`).
+  If yours predates this, `aliastui doctor` reports it as `OUTDATED` and the
+  picker shows the wiring as unset, so re-running the task rewrites it.
 - **zth** — installs `zth`, a Zellij theme switcher with live color previews,
   to `/usr/local/bin/zth` (listed under zellij). Vendored in this repo like
   aliastui. See [Using zth](#using-zth).
