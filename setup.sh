@@ -834,6 +834,52 @@ emit_state() {
   done
 }
 
+# Recipes for the TUI's update check (its 'u' key). One line per checkable task:
+#
+#   ID<TAB>KIND<TAB>TARGET<TAB>LOCAL
+#
+# KIND is one of:
+#   github  TARGET is owner/repo; the latest tag comes from the /releases/latest
+#           redirect, which needs no API token and can't hit a rate limit.
+#           LOCAL is the installed version string.
+#   brew    TARGET is a formula; `brew outdated` answers it. LOCAL is unused.
+#   raw     TARGET is a file (path or URL) to compare against, for the
+#           single-file helpers vendored in this repo. LOCAL is the installed
+#           path.
+#
+# This table lives here so the TUI needs no knowledge of where upstream is — it
+# only runs what it's told, which also keeps it privilege-free.
+#
+# The installed versions are resolved HERE, before the TUI starts, and never by
+# the TUI itself: `yazi --version` writes terminal queries straight to /dev/tty
+# (so redirecting its stdout/stderr doesn't contain them) and the replies land
+# in stdin, which would corrupt a curses screen and be read as keystrokes.
+emit_checks() {
+  if [[ "$PKG_MGR" == brew ]]; then
+    printf 'micro.install\tbrew\tmicro\t\n'
+    printf 'zellij.install\tbrew\tzellij\t\n'
+    printf 'yazi.install\tbrew\tyazi\t\n'
+  else
+    printf 'micro.install\tgithub\tzyedidia/micro\t%s\n'     "$(_tool_version micro)"
+    printf 'zellij.install\tgithub\tzellij-org/zellij\t%s\n' "$(_tool_version zellij)"
+    printf 'yazi.install\tgithub\tsxyazi/yazi\t%s\n'         "$(_tool_version yazi)"
+  fi
+  # Vendored helpers: compare against the copy this run would install from —
+  # the local one when we're in a clone, matching what obtain_raw would pick.
+  local name path
+  for name in aliastui.py zth; do
+    if [[ -f "$SCRIPT_DIR/$name" ]]; then
+      path="$SCRIPT_DIR/$name"
+    else
+      path="${GITEA_BASE%/}/$name"
+    fi
+    case "$name" in
+      aliastui.py) printf 'aliastui.install\traw\t%s\t%s\n' "$path" "$(command -v aliastui || true)" ;;
+      zth)         printf 'zth.install\traw\t%s\t%s\n'      "$path" "$(command -v zth || true)" ;;
+    esac
+  done
+}
+
 # Everything except the mutually exclusive shell-startup radios — what --all
 # runs, and what the TUI's 'a' key ticks.
 default_task_ids() {
@@ -868,12 +914,13 @@ ensure_tui() {
 # quit. curses needs a real terminal on stdin AND stdout, which the `curl | bash`
 # pipe does not provide — hence the /dev/tty redirects.
 pick_tasks_tui() {
-  local state_file out_file rc=0
-  state_file="$(mktemp)"; out_file="$(mktemp)"
+  local state_file out_file checks_file rc=0
+  state_file="$(mktemp)"; out_file="$(mktemp)"; checks_file="$(mktemp)"
   emit_state >"$state_file"
-  python3 "$TUI_PY" "$state_file" "$out_file" </dev/tty >/dev/tty 2>/dev/tty || rc=$?
+  emit_checks >"$checks_file"
+  python3 "$TUI_PY" "$state_file" "$out_file" "$checks_file" </dev/tty >/dev/tty 2>/dev/tty || rc=$?
   [[ $rc -eq 0 ]] && cat "$out_file"
-  rm -f "$state_file" "$out_file"
+  rm -f "$state_file" "$out_file" "$checks_file"
   return $rc
 }
 
@@ -963,6 +1010,7 @@ With no options: opens the checkbox TUI, then applies everything you ticked.
   --all           apply every task except the shell-startup radios
   --list-tasks    print the task ids
   --state         print each task id with 'done' or 'todo'
+  --checks        print the update-check recipes the TUI's 'u' key uses
   --check-tasks   verify setup.sh and setup_tui.py agree on the task list
   -h, --help      this text
 
@@ -1002,6 +1050,7 @@ main() {
       -h|--help)     usage; return 0 ;;
       --list-tasks)  printf '%s\n' "${TASK_IDS[@]}"; return 0 ;;
       --state)       detect_distro >/dev/null 2>&1; emit_state; return 0 ;;
+      --checks)      detect_distro >/dev/null 2>&1; resolve_gitea_base >/dev/null 2>&1; emit_checks; return 0 ;;
       --check-tasks) mode="check" ;;
       --all)         mode="run"; while IFS= read -r line; do ids+=("$line"); done < <(default_task_ids) ;;
       --run)         mode="run"; shift; ids+=("$@"); break ;;

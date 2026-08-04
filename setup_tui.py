@@ -6,11 +6,13 @@ want and hit enter, and setup.sh runs the lot in one pass. This file only
 *chooses* — it never installs anything, so it needs no privileges and can be
 killed at any point without leaving half-configured state behind.
 
-usage: setup_tui.py STATE_FILE OUT_FILE
+usage: setup_tui.py STATE_FILE OUT_FILE [CHECKS_FILE]
   STATE_FILE  written by `setup.sh --state`: a leading '# subtitle' line
               followed by "task_id<TAB>done|todo" rows
   OUT_FILE    receives the selected task ids, one per line, in manifest order
               (which is dependency order — installs before their configs)
+  CHECKS_FILE optional, from `setup.sh --checks`: the recipes the 'u' key runs
+              to see which installed tools are behind
 
 exit 0 = run what's in OUT_FILE (possibly nothing), 1 = user quit,
      2 = bad arguments, 3 = this terminal can't run curses (use a plain list)
@@ -21,7 +23,11 @@ Stdlib only (curses), so it runs on a stock python3 with no pip install.
 import curses
 import locale
 import os
+import re
+import subprocess
 import sys
+import threading
+import time
 from dataclasses import dataclass, field
 
 __version__ = "1.0.0"
@@ -66,6 +72,9 @@ class Item:
 
     state: str = "todo"  # filled in from STATE_FILE
     on: bool = False
+    # Result of the 'u' update check: "" (not checked), "checking", "latest",
+    # "unknown", or the newer version / "update" when one is available.
+    update: str = ""
 
 
 @dataclass
@@ -181,6 +190,69 @@ def manifest():
     return groups, items
 
 
+VERSION_RE = re.compile(r"\d+(?:\.\d+)+")
+CHECK_TIMEOUT = 8  # per lookup, so an unreachable mirror can't hang the UI
+
+
+def run_cmd(argv, timeout=CHECK_TIMEOUT):
+    """Run a command and return (rc, stdout). Never raises — a failed check is
+    reported as unknown, it must not take the picker down."""
+    try:
+        done = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              stdin=subprocess.DEVNULL, timeout=timeout)
+        return done.returncode, done.stdout.decode("utf-8", "replace").strip()
+    except (OSError, subprocess.SubprocessError):
+        return 1, ""
+
+
+def latest_github_tag(repo):
+    """Latest release tag for owner/repo, read from where /releases/latest
+    redirects to. No API token, and nothing to rate-limit."""
+    rc, url = run_cmd(["curl", "-fsSLI", "-o", "/dev/null", "-w", "%{url_effective}",
+                       "--max-time", str(CHECK_TIMEOUT),
+                       f"https://github.com/{repo}/releases/latest"])
+    if rc != 0 or "/tag/" not in url:
+        return ""
+    return url.rsplit("/", 1)[-1]
+
+
+def read_file_or_url(target):
+    """Contents of a local path or an http(s) URL, or None if unreadable."""
+    if target.startswith(("http://", "https://")):
+        rc, body = run_cmd(["curl", "-fsSL", "--max-time", str(CHECK_TIMEOUT), target])
+        return body if rc == 0 and body else None
+    try:
+        with open(target, encoding="utf-8", errors="replace") as fh:
+            return fh.read()
+    except OSError:
+        return None
+
+
+def version_of(text):
+    match = VERSION_RE.search(text or "")
+    return match.group(0) if match else ""
+
+
+def read_checks(path):
+    """Parse setup.sh's update recipes: id -> (kind, target, probe). See its
+    emit_checks() for the format; we run recipes without interpreting where
+    they point."""
+    checks = {}
+    if not path:
+        return checks
+    try:
+        fh = open(path, encoding="utf-8", errors="replace")
+    except OSError:
+        return checks
+    with fh:
+        for line in fh:
+            parts = line.rstrip("\n").split("\t")
+            if len(parts) >= 3 and parts[0]:
+                checks[parts[0]] = (parts[1], parts[2],
+                                    parts[3] if len(parts) > 3 else "")
+    return checks
+
+
 def read_state(path):
     """Parse STATE_FILE into (subtitle, {task_id: 'done'|'todo'})."""
     subtitle, states = "", {}
@@ -198,11 +270,13 @@ def read_state(path):
 
 
 class Picker:
-    def __init__(self, screen, subtitle, groups, items):
+    def __init__(self, screen, subtitle, groups, items, checks=None):
         self.s = screen
         self.subtitle = subtitle
         self.groups = groups
         self.items = items
+        self.checks = checks or {}
+        self.notice = ""  # transient message, shown in place of the subtitle
         self.by_id = {it.ident: it for it in items}
         self.cursor = 0
         self.scroll = 0
@@ -219,6 +293,9 @@ class Picker:
         self.mark = "×" if utf8 else "x"
         self.sep = "·" if utf8 else "-"
         self.up, self.down = ("▴", "▾") if utf8 else ("^", "v")
+        self.utf8 = utf8
+        self.arrow = "→" if utf8 else "->"
+        self.ellipsis = "…" if utf8 else "..."
         if not utf8:
             self.subtitle = fold_ascii(self.subtitle)
             for g in self.groups:
@@ -295,6 +372,103 @@ class Picker:
             if not it.radio:
                 self.set_on(it, on)
 
+    # ---------- update check ----------
+
+    def run_check(self, recipe):
+        """Run one recipe and return what to show: "latest", "unknown", or the
+        newer version (or "update" when the kind has no version to report)."""
+        kind, target, probe = recipe
+        if kind == "github":
+            latest = version_of(latest_github_tag(target))
+            local = version_of(probe)  # resolved by setup.sh before curses began
+            if not latest or not local:
+                return "unknown"
+            return "latest" if latest == local else latest
+        if kind == "brew":
+            rc, out = run_cmd(["brew", "outdated", "--formula", target])
+            if rc != 0:
+                return "unknown"
+            return "update" if out else "latest"
+        if kind == "raw":
+            # A vendored single-file helper: it's current if the installed copy
+            # matches the one this run would install.
+            if not probe:
+                return "unknown"
+            theirs, ours = read_file_or_url(target), read_file_or_url(probe)
+            if theirs is None or ours is None:
+                return "unknown"
+            return "latest" if theirs.strip() == ours.strip() else "update"
+        return "unknown"
+
+    def check_updates(self):
+        """Ask each installed tool whether it's behind, and tick the ones that
+        are. The lookups run concurrently, so one slow mirror can't add to the
+        others, and only this thread ever touches curses."""
+        todo = [it for it in self.items
+                if it.ident in self.checks and it.state == "done"]
+        if not todo:
+            self.notice = ("nothing installed to check" if self.checks
+                           else "update checks unavailable")
+            return
+        results = {}
+        for it in todo:
+            it.update = "checking"
+        workers = [threading.Thread(target=self.check_worker, args=(it, results),
+                                    daemon=True) for it in todo]
+        for w in workers:
+            w.start()
+
+        cancelled = False
+        while any(w.is_alive() for w in workers):
+            for it in todo:
+                it.update = results.get(it.ident, "checking")
+            self.notice = (f"checking for updates{self.ellipsis} "
+                           f"{len(results)}/{len(todo)} — any key to stop")
+            self.draw()
+            if self.key_waiting():
+                cancelled = True
+                break
+            time.sleep(0.15)
+
+        for it in todo:
+            it.update = results.get(it.ident, "" if cancelled else "unknown")
+            if it.update not in ("", "latest", "unknown"):
+                self.set_on(it, True)
+        # A lookup may have provoked terminal chatter; drop it rather than
+        # letting it arrive as keystrokes.
+        curses.flushinp()
+        if cancelled:
+            self.notice = "update check stopped"
+            return
+        behind = sum(1 for it in todo if it.update not in ("latest", "unknown"))
+        unknown = sum(1 for it in todo if it.update == "unknown")
+        if behind:
+            self.notice = f"{behind} update(s) available — ticked for install"
+        elif unknown == len(todo):
+            # Don't report "up to date" when we never got an answer.
+            self.notice = f"could not check for updates ({unknown} failed)"
+        else:
+            self.notice = "everything up to date"
+        if unknown and unknown != len(todo):
+            self.notice += f" ({unknown} not checked)"
+
+    def check_worker(self, item, results):
+        """Runs off the main thread: lookups only, never curses."""
+        try:
+            results[item.ident] = self.run_check(self.checks[item.ident])
+        except Exception:
+            results[item.ident] = "unknown"
+
+    def key_waiting(self):
+        """True if a keypress is pending, without blocking on one."""
+        self.s.nodelay(True)
+        try:
+            return self.s.get_wch() is not None
+        except curses.error:
+            return False
+        finally:
+            self.s.nodelay(False)
+
     # ---------- geometry ----------
 
     def geometry(self):
@@ -340,7 +514,23 @@ class Picker:
                     curses.color_pair(2) if n else a | curses.A_DIM)
 
     def state_tag(self, item, header=False):
-        if item.tag == "none" or (not header and item.ident in self.probes):
+        """The right-hand label: the group's install state on a header row, what
+        an update check found if one has run, otherwise the row's own state."""
+        if header:
+            if item.state == "done":
+                return "installed", curses.color_pair(2) | curses.A_DIM
+            return "missing", curses.color_pair(3) | curses.A_DIM
+        if item.update:
+            if item.update == "checking":
+                return "checking" + self.ellipsis, curses.A_DIM
+            if item.update == "latest":
+                return "up to date", curses.color_pair(2) | curses.A_DIM
+            if item.update == "unknown":
+                return "not checked", curses.A_DIM
+            if item.update == "update":
+                return "update ready", curses.color_pair(3)
+            return f"{self.arrow} {item.update}", curses.color_pair(3)
+        if item.tag == "none" or item.ident in self.probes:
             return "", 0
         if item.tag == "install":
             if item.state == "done":
@@ -384,10 +574,12 @@ class Picker:
         so on a narrow one the keys still have to be discoverable."""
         s = self.sep
         for hint in (f"space toggle {s} a all {s} n none {s} r reset {s} "
+                     f"u updates {s} enter install {s} q quit",
+                     f"space toggle {s} a all {s} n none {s} u updates {s} "
                      f"enter install {s} q quit",
-                     f"space toggle {s} a all {s} n none {s} enter install {s} q quit",
-                     f"space {s} a all {s} n none {s} enter install {s} q quit",
-                     f"space {s} a {s} n {s} enter {s} q"):
+                     f"space {s} a all {s} n none {s} u updates {s} enter install {s} q quit",
+                     f"space {s} a all {s} n none {s} u updates {s} enter {s} q",
+                     f"space {s} a {s} n {s} u {s} enter {s} q"):
             if len(hint) <= width:
                 return hint
         return f"⏎ install {s} q quit"[:width]
@@ -399,8 +591,12 @@ class Picker:
 
         x = x0 + PAD
         width = w - 2 * PAD
-        if self.subtitle:
-            self.addstr(y0 + 1, x, self.subtitle[:width], curses.A_DIM)
+        head = self.notice or self.subtitle
+        if head and not self.utf8:
+            head = fold_ascii(head)  # notices are built at runtime, not at init
+        if head:
+            self.addstr(y0 + 1, x, head[:width],
+                        curses.color_pair(1) if self.notice else curses.A_DIM)
 
         view = self.viewport(h)
         self.clamp_scroll(view)
@@ -493,6 +689,9 @@ class Picker:
                 self.select_all(False)
             elif key in ("r", "R"):
                 self.reset_selection()
+                self.notice = ""
+            elif key in ("u", "U"):
+                self.check_updates()
             elif key in ("g", curses.KEY_HOME):
                 self.cursor = 0
                 self.move(1)
@@ -516,11 +715,12 @@ def main(argv):
         # Lets `setup.sh --check-tasks` prove the two task tables agree.
         print("\n".join(it.ident for it in manifest()[1]))
         return 0
-    if len(argv) != 3:
+    if len(argv) not in (3, 4):
         sys.stderr.write(__doc__.split("\n\n")[2] + "\n")
         return 2
 
     state_file, out_file = argv[1], argv[2]
+    checks = read_checks(argv[3] if len(argv) > 3 else "")
     subtitle, states = read_state(state_file)
     groups, items = manifest()
     unknown = [it.ident for it in items if it.ident not in states]
@@ -533,7 +733,7 @@ def main(argv):
     picker = [None]
 
     def run(screen):
-        picker[0] = Picker(screen, subtitle, groups, items)
+        picker[0] = Picker(screen, subtitle, groups, items, checks)
         return picker[0].run()
 
     locale.setlocale(locale.LC_ALL, "")

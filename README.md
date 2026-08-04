@@ -38,6 +38,7 @@ with `LINUXHELPER_WIDTH` / `LINUXHELPER_HEIGHT`.
 | `space` | tick the row — on a group header, the whole group |
 | `a` / `n` | tick everything / nothing |
 | `r` | back to the recommended set |
+| `u` | check installed tools for updates, and tick the ones behind |
 | `g` / `G`, `PgUp` / `PgDn` | jump to top / bottom, page |
 | `enter` | apply the ticked tasks |
 | `q` / `Esc` | quit without changing anything |
@@ -55,6 +56,44 @@ Two details worth knowing:
 - **Ticking a config row pulls in its install** when the tool is missing (you
   can't set micro's colorscheme without micro), but not when it's already
   installed — so it won't trigger a pointless re-download.
+
+### Checking for updates (`u`)
+
+`u` asks each installed tool whether it's behind and ticks the ones that are,
+so `u` then `enter` updates everything out of date:
+
+```
+╭─ linux setup ──────────────────────────── 6 selected ─╮
+│ 3 update(s) available — ticked for install            │
+│                                                       │
+│  micro · editor                            installed  │
+│    [×] install / update                     → 2.0.15  │
+│    [ ] colorscheme · clipboard            configured  │
+│                                                       │
+│  zellij · multiplexer                      installed  │
+│    [×] install / update                     → 0.44.3  │
+```
+
+Rows show `→ <version>` when a newer release exists, `up to date`, or
+`not checked` if the lookup failed. The lookups run concurrently and each is
+capped at 8 seconds, so a slow mirror can't stall the panel; any key stops the
+check early. Tools that aren't installed yet are skipped — they're already
+ticked as missing.
+
+Where it looks, per tool:
+
+- **micro / zellij / yazi** — the GitHub `releases/latest` redirect, compared
+  against the installed version. No API token, and nothing to rate-limit.
+  On macOS, `brew outdated` instead.
+- **aliastui / zth** — these are vendored single files, so "newer" means the
+  copy this run would install differs from the one you have. From a clone
+  that's the file next to `setup.sh`; otherwise the one at `GITEA_BASE`.
+
+`setup.sh --checks` prints the recipe table the picker runs. The table lives in
+`setup.sh` so the picker holds no knowledge of where upstream is, and the
+installed versions are resolved there too — before curses starts, because
+`yazi --version` writes terminal queries straight to `/dev/tty` and would
+otherwise scribble over the panel.
 
 ## Options
 
@@ -92,6 +131,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/sIRwa2/linuxhelper/main/setu
 ```sh
 ./setup.sh --list-tasks          # the task ids
 ./setup.sh --state               # each id with 'done' or 'todo'
+./setup.sh --checks              # the update-check recipes behind the 'u' key
 ./setup.sh --run micro.install micro.alias
 ./setup.sh --all                 # everything except the auto-start radios
 ```
@@ -316,6 +356,12 @@ A task is a bash function in `setup.sh` plus a row in the picker's manifest.
    ```python
    Item("git.install", "git", "install / update", default=True, tag="install"),
    # plus a Group("git", "git", "version control", probe="git.install")
+   ```
+
+4. Optionally give it an update recipe in `emit_checks` so `u` covers it:
+
+   ```sh
+   printf 'git.install\tgithub\tgit/git\t%s\n' "$(_tool_version git)"
    ```
 
 Then check the two sides agree:
