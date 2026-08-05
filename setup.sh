@@ -260,7 +260,7 @@ configure_micro_alias() {
   # shared file). Safe no-op if it was never there.
   remove_block "$rc" "# linux.sh: micro alias" "# end linux.sh: micro alias"
   add_alias m micro || return 0
-  info "run 'source $rc' or open a new shell to use 'm'"
+  alias_hint m
 }
 
 install_zellij() {
@@ -474,7 +474,7 @@ configure_aliastui_alias() {
   fi
   local rc; rc="$(_login_rc)" || { warn "unsupported login shell for alias: $(basename "${SHELL:-/bin/bash}")"; return 0; }
   add_alias a aliastui || return 0
-  info "run 'source $rc' or open a new shell to use 'a'"
+  alias_hint a
 }
 
 # The name of the rerun alias. 'lh' and not the shorter 'l' on purpose: 'l' is a
@@ -482,31 +482,85 @@ configure_aliastui_alias() {
 # a mistyped 'ls' should not kick off an installer. Overridable either way.
 SETUP_ALIAS_NAME="${SETUP_ALIAS_NAME:-lh}"
 
-# Add 'alias lh=...' to rerun this installer. Two deliberate choices:
-#   - The alias bakes in the *resolved* GITEA_BASE, not _GITEA_BASE_DEFAULT, so
-#     a fork on another Gitea reruns its own copy rather than upstream's.
-#   - Process substitution, not 'curl | bash': it leaves stdin on the terminal,
-#     which the checkbox TUI needs to read the keyboard. A pipe would feed the
-#     script itself to the TUI as keystrokes.
+# Version marker for the rc block below. Bump it when the block's behaviour
+# changes: setup_alias_set keys on it, so an older block reads as todo and the
+# task rewrites it instead of leaving the user on stale wiring.
+SETUP_HELPER_VERSION="v1"
+
+# Install the 'lh' rerun wrapper. Like yazi's 'y' it is a function in a guarded
+# rc block, not an entry in the shared alias file, for three reasons:
+#   - On exit it re-sources the alias file, so an alias this run added works
+#     straight away instead of only in the next shell. That can only happen in
+#     the *calling* shell — the installer is a child process and cannot reach
+#     into its parent — which is why the wrapper, not setup.sh, does it. It
+#     deliberately does NOT re-source the rc: that would re-run the zellij
+#     auto-start block and drop the user into a new session mid-work.
+#   - It forwards "$@" to the installer. An alias could not: trailing arguments
+#     land on its LAST command, so 'lh --all' would hand --all to 'source'.
+#   - A function can't live in the shared alias file anyway (aliastui rewrites
+#     it and strips anything that isn't an 'alias' line).
+# The URL bakes in the *resolved* GITEA_BASE, not _GITEA_BASE_DEFAULT, so a fork
+# on another Gitea reruns its own copy rather than upstream's. Process
+# substitution rather than 'curl | bash' keeps stdin on the terminal, which the
+# checkbox TUI needs to read the keyboard.
 configure_setup_alias() {
-  local af name="$SETUP_ALIAS_NAME"
-  # This name ends up in a file the shell sources, and it arrives from the
-  # environment, so hold it to the same charset aliastui accepts.
+  local af name="$SETUP_ALIAS_NAME" rc url
+  # This name becomes a function name in a file the shell sources, and it arrives
+  # from the environment, so hold it to the same charset aliastui accepts.
   if [[ ! "$name" =~ ^[A-Za-z0-9_.-]+$ ]]; then
     warn "SETUP_ALIAS_NAME must be alphanumeric (plus . _ -); skipping rerun alias"
     return 0
   fi
+  rc="$(_login_rc)" || { warn "unsupported login shell for alias: $(basename "${SHELL:-/bin/bash}")"; return 0; }
   ensure_alias_file_sourced || return 0
   af="$(_alias_file)" || return 0
-  # Never clobber an existing alias of this name — a stolen alias is a nasty
-  # surprise when the replacement downloads and runs an installer.
-  if grep -qE "^alias ${name}=" "$af" 2>/dev/null && ! setup_alias_set; then
-    warn "alias '$name' already points elsewhere in $af; leaving it alone"
-    info "re-run with SETUP_ALIAS_NAME=<name> to use a different one"
+  # Both get written verbatim into a file the shell SOURCES, so anything the
+  # shell would read as syntax has to be refused rather than quoted around. A
+  # '$(...)' or backtick smuggled in through a crafted 'origin' remote — which is
+  # where GITEA_BASE comes from when run in a clone — would otherwise execute on
+  # every shell start. Allow only what a raw-host URL and a home path need.
+  url="${GITEA_BASE%/}/setup.sh"
+  if [[ ! "$url" =~ ^(https?|file)://[A-Za-z0-9._~:/@%+-]+$ ]]; then
+    warn "download base has characters unsafe to write into $rc; skipping rerun alias"
     return 0
   fi
-  add_alias "$name" "bash <(curl -fsSL \"${GITEA_BASE%/}/setup.sh\")" || return 0
-  local rc; rc="$(_login_rc)" && info "run 'source $rc' or open a new shell to use '$name'"
+  if [[ ! "$af" =~ ^[A-Za-z0-9._~:/@%+\ -]+$ ]]; then
+    warn "alias-file path has characters unsafe to write into $rc; skipping rerun alias"
+    return 0
+  fi
+  # An alias of this name would win over the function during interactive
+  # expansion. Drop ours from an earlier release (it was an alias back then);
+  # refuse outright if the name is someone else's, rather than quietly
+  # installing a function their alias shadows.
+  if grep -qE "^alias ${name}=" "$af" 2>/dev/null; then
+    if ! grep -qE "^alias ${name}=.*setup\.sh" "$af" 2>/dev/null; then
+      warn "alias '$name' already points elsewhere in $af; leaving it alone"
+      info "re-run with SETUP_ALIAS_NAME=<name> to use a different one"
+      return 0
+    fi
+    local tmp; tmp=$(mktemp)
+    # grep exits 1 when it filters out every line, which is exactly what happens
+    # when the rerun alias is the file's only entry — a result, not a failure.
+    grep -vE "^alias ${name}=" "$af" > "$tmp" || [[ $? -eq 1 ]] || { rm -f "$tmp"; return 0; }
+    mv "$tmp" "$af" || { rm -f "$tmp"; return 0; }
+  fi
+  # (Re)write the wrapper block idempotently. LINUXHELPER_WRAPPED tells the child
+  # it will be re-sourced on exit, so it can say "ready to use in this shell"
+  # instead of "open a new shell".
+  remove_block "$rc" "# linux.sh: rerun helper" "# end linux.sh: rerun helper"
+  cat >>"$rc" <<EOF
+
+# linux.sh: rerun helper $SETUP_HELPER_VERSION
+$name() {
+    LINUXHELPER_WRAPPED=1 bash <(curl -fsSL "$url") "\$@"
+    # sourcing the alias file applies what this run added; the rc is left alone
+    # on purpose — re-running it would fire the zellij auto-start block
+    [ -f "$af" ] && . "$af"
+}
+# end linux.sh: rerun helper
+EOF
+  ok "added '$name' rerun wrapper to $rc"
+  info "run 'source $rc' or open a new shell to use '$name'"
 }
 
 # Wire the 'aliases' shell function + alias-file sourcing into the login rc.
@@ -582,6 +636,22 @@ add_alias() {
   fi
   printf "alias %s='%s'\n" "$name" "$cmd" >>"$af"
   ok "added 'alias $name=$cmd' to $af"
+}
+
+# What to tell the user after adding an alias to the shared alias file. Launched
+# from the rerun wrapper, that file is re-sourced the instant we exit, so the
+# alias already works and "open a new shell" would be a lie.
+#
+# Only for aliases in the shared file. Things we add to the rc — yazi's 'y'
+# function, aliastui's block — are NOT covered: the wrapper deliberately leaves
+# the rc alone, so those still need a new shell.
+alias_hint() {
+  local name="$1" rc
+  if [[ -n "${LINUXHELPER_WRAPPED:-}" ]]; then
+    info "'$name' is ready to use in this shell"
+    return 0
+  fi
+  rc="$(_login_rc)" && info "run 'source $rc' or open a new shell to use '$name'"
 }
 
 # Strip a begin/end marked block (and a blank line before it) from a file.
@@ -774,9 +844,11 @@ zellij_quit_set()      { local c="$HOME/.config/zellij/config.kdl"; grep -qE 'bi
 # (v2's aliases() unaliases what you deleted, which v1 couldn't).
 aliastui_shell_set()   { local rc; rc="$(_login_rc)" || return 1; grep -qF "# aliastui shell block v2" "$rc" 2>/dev/null; }
 aliastui_alias_set()   { local af; af="$(_alias_file)" || return 1; grep -qE "^alias a=" "$af" 2>/dev/null; }
-# Keyed on the target, not just the name: an 'alias lh=...' the user already had
-# for something else must not read as "our rerun alias is configured".
-setup_alias_set()      { local af; af="$(_alias_file)" || return 1; grep -qE "^alias ${SETUP_ALIAS_NAME}=.*setup\.sh" "$af" 2>/dev/null; }
+# The rerun wrapper is a function in the rc, not an entry in the alias file, so
+# look for its block there. Keyed on the version marker like aliastui's: an
+# earlier release wrote a plain alias instead, and one before that had no
+# re-source, and both must read as todo so the task rewrites them.
+setup_alias_set()      { local rc; rc="$(_login_rc)" || return 1; grep -qF "# linux.sh: rerun helper $SETUP_HELPER_VERSION" "$rc" 2>/dev/null; }
 
 # Every selectable task, in the order they must run — a tool's install comes
 # before the configs that need it. This list is the contract with setup_tui.py;

@@ -117,7 +117,7 @@ The tasks on offer:
 - **yazi editor** — set yazi's `edit` opener to `$EDITOR` (falls back to micro)
 - **yazi alias** — `y` wrapper that cd's to yazi's last directory on quit
 - **aliastui** — install the aliastui shell-alias TUI editor
-- **rerun alias** — `lh` re-runs this setup, straight from where it was fetched
+- **rerun alias** — `lh` re-runs this setup and reloads your aliases on exit
 - **aliastui shell** — wire the `aliases` command into your shell rc
 
 Each tool's **install / update** row does both: it installs when missing, and
@@ -290,7 +290,8 @@ Current tasks:
 
   The picker calls this an alias because that's how it behaves, but it is
   **not** stored as one, and the difference is visible in one place: `y` does
-  not appear in aliastui's list, while `m` and `a` do. Why:
+  not appear in aliastui's list, while `m` and `a` do (`lh` is the same kind of
+  thing, for the same reasons). Why:
 
   - It's a `y()` shell function in a guarded block in your login rc
     (`~/.bashrc` / `~/.zshrc`), the same mechanism as the zellij auto-start
@@ -312,8 +313,29 @@ Current tasks:
   installs the same way.
 - **aliastui alias** — adds `alias a='aliastui'` to the shared alias file
   (same mechanism as the micro alias).
-- **rerun alias** — adds `alias lh='bash <(curl -fsSL "$GITEA_BASE/setup.sh")'`
-  to the shared alias file, so `lh` re-opens this checkbox screen.
+- **rerun alias** — adds an `lh()` wrapper to your login rc so `lh` re-opens
+  this checkbox screen:
+
+  ```sh
+  lh() {
+      LINUXHELPER_WRAPPED=1 bash <(curl -fsSL "$GITEA_BASE/setup.sh") "$@"
+      [ -f ~/.bash_aliases ] && . ~/.bash_aliases
+  }
+  ```
+
+  **It re-sources your alias file on the way out**, so an alias the run just
+  added — `m`, `a` — works in that same shell instead of only the next one. That
+  has to happen in the *calling* shell: `setup.sh` is a child process and can't
+  reach into its parent's environment, which is why the wrapper does it and not
+  the installer. It's the same trick as aliastui's `aliases` command. Your rc is
+  deliberately *not* re-sourced — that would re-run the zellij auto-start block
+  and drop you into a new session mid-work — so rc-level additions (`y`,
+  `aliases`) still need a new shell.
+
+  A function and not an alias, for the reason above plus one more: an alias
+  appends trailing arguments to its **last** command, so `lh --all` would hand
+  `--all` to `source` instead of the installer. Being a function, it also doesn't
+  show up in aliastui's list — see the note on `y` above.
 
   The *resolved* `GITEA_BASE` is baked in, not the hardcoded default — run the
   helper from a clone of your own fork and `lh` re-runs your copy, not upstream's.
@@ -324,9 +346,10 @@ Current tasks:
   time, pinned to no revision — the same trust model as the install line above,
   just on a keystroke. And the name is `lh`, not the shorter `l`, because `l` is
   a popular alias for `ls -CF` (Debian's skeleton `.bashrc` suggests it) and a
-  mistyped `ls` should not start an installer. Whatever name you use, one that
-  already exists is never overwritten — the task says so and leaves it alone.
-  Pick a different one with `SETUP_ALIAS_NAME=setup`, or untick the row.
+  mistyped `ls` should not start an installer. An alias of that name that you
+  already have is never overwritten: the task says so and leaves it alone, since
+  a shell alias would shadow the function anyway. Pick a different name with
+  `SETUP_ALIAS_NAME=setup`, or untick the row.
 - **aliastui shell** — runs `aliastui install`, which adds an idempotent
   block to `~/.bashrc` / `~/.zshrc` defining the `aliases` command: it opens
   the editor, unaliases anything you deleted, then re-sources your alias file.

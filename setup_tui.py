@@ -182,10 +182,12 @@ def manifest():
         Item("aliastui.install", "aliastui", "install / update", default=True, tag="install"),
         Item("aliastui.alias", "aliastui", "alias  a → aliastui", default=True,
              requires="aliastui.install"),
-        # No 'requires': the rerun alias targets this script, which is always
-        # there, and the alias file works without aliastui installed.
+        # No 'requires': the rerun wrapper targets this script, which is always
+        # there, and it works without aliastui installed. Like 'y' it is really
+        # an rc function, labelled by behaviour rather than by mechanism.
         Item("setup.alias", "aliastui",
-             "alias  %s → rerun this setup" % os.environ.get("SETUP_ALIAS_NAME", "lh"),
+             "alias  %s → rerun setup + reload aliases"
+             % os.environ.get("SETUP_ALIAS_NAME", "lh"),
              default=True),
         Item("aliastui.shell.off", "aliastui", "off",
              radio="at", requires="aliastui.install", tag="none"),
