@@ -6,7 +6,7 @@ task, you tick what you want, and it applies the lot in a single pass. On
 Linux it installs from upstream releases; on macOS it installs via Homebrew.
 
 ```
-╭─ linux setup ──────────────────────── 11 selected ─╮
+╭─ linux setup ──────────────────────── 12 selected ─╮
 │ debian · apt · bash                                │
 │                                                    │
 │  micro · editor                           missing  │
@@ -23,7 +23,7 @@ Linux it installs from upstream releases; on macOS it installs via Homebrew.
 │        ( ) resume last session                     │
 │        ( ) fresh session each shell                │
 │                                                    ▾
-│ space toggle · a all · n none · enter install · q   │
+│ space toggle · a all · n none · enter install · q  │
 ╰────────────────────────────────────────────────────╯
 ```
 
@@ -117,6 +117,7 @@ The tasks on offer:
 - **yazi editor** — set yazi's `edit` opener to `$EDITOR` (falls back to micro)
 - **yazi alias** — `y` wrapper that cd's to yazi's last directory on quit
 - **aliastui** — install the aliastui shell-alias TUI editor
+- **rerun alias** — `lh` re-runs this setup, straight from where it was fetched
 - **aliastui shell** — wire the `aliases` command into your shell rc
 
 Each tool's **install / update** row does both: it installs when missing, and
@@ -311,6 +312,21 @@ Current tasks:
   installs the same way.
 - **aliastui alias** — adds `alias a='aliastui'` to the shared alias file
   (same mechanism as the micro alias).
+- **rerun alias** — adds `alias lh='bash <(curl -fsSL "$GITEA_BASE/setup.sh")'`
+  to the shared alias file, so `lh` re-opens this checkbox screen.
+
+  The *resolved* `GITEA_BASE` is baked in, not the hardcoded default — run the
+  helper from a clone of your own fork and `lh` re-runs your copy, not upstream's.
+  It is process substitution rather than `curl | bash` on purpose: that leaves
+  stdin on the terminal, which the checkbox TUI needs to read the keyboard.
+
+  Two things worth knowing. It fetches and runs the current `setup.sh` every
+  time, pinned to no revision — the same trust model as the install line above,
+  just on a keystroke. And the name is `lh`, not the shorter `l`, because `l` is
+  a popular alias for `ls -CF` (Debian's skeleton `.bashrc` suggests it) and a
+  mistyped `ls` should not start an installer. Whatever name you use, one that
+  already exists is never overwritten — the task says so and leaves it alone.
+  Pick a different one with `SETUP_ALIAS_NAME=setup`, or untick the row.
 - **aliastui shell** — runs `aliastui install`, which adds an idempotent
   block to `~/.bashrc` / `~/.zshrc` defining the `aliases` command: it opens
   the editor, unaliases anything you deleted, then re-sources your alias file.

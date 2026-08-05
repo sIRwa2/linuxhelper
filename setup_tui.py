@@ -182,6 +182,11 @@ def manifest():
         Item("aliastui.install", "aliastui", "install / update", default=True, tag="install"),
         Item("aliastui.alias", "aliastui", "alias  a → aliastui", default=True,
              requires="aliastui.install"),
+        # No 'requires': the rerun alias targets this script, which is always
+        # there, and the alias file works without aliastui installed.
+        Item("setup.alias", "aliastui",
+             "alias  %s → rerun this setup" % os.environ.get("SETUP_ALIAS_NAME", "lh"),
+             default=True),
         Item("aliastui.shell.off", "aliastui", "off",
              radio="at", requires="aliastui.install", tag="none"),
         Item("aliastui.shell", "aliastui", "on — the 'aliases' command",

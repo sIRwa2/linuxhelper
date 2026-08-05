@@ -477,6 +477,38 @@ configure_aliastui_alias() {
   info "run 'source $rc' or open a new shell to use 'a'"
 }
 
+# The name of the rerun alias. 'lh' and not the shorter 'l' on purpose: 'l' is a
+# popular alias for 'ls -l'/'ls -CF' (Debian's skeleton .bashrc suggests it), and
+# a mistyped 'ls' should not kick off an installer. Overridable either way.
+SETUP_ALIAS_NAME="${SETUP_ALIAS_NAME:-lh}"
+
+# Add 'alias lh=...' to rerun this installer. Two deliberate choices:
+#   - The alias bakes in the *resolved* GITEA_BASE, not _GITEA_BASE_DEFAULT, so
+#     a fork on another Gitea reruns its own copy rather than upstream's.
+#   - Process substitution, not 'curl | bash': it leaves stdin on the terminal,
+#     which the checkbox TUI needs to read the keyboard. A pipe would feed the
+#     script itself to the TUI as keystrokes.
+configure_setup_alias() {
+  local af name="$SETUP_ALIAS_NAME"
+  # This name ends up in a file the shell sources, and it arrives from the
+  # environment, so hold it to the same charset aliastui accepts.
+  if [[ ! "$name" =~ ^[A-Za-z0-9_.-]+$ ]]; then
+    warn "SETUP_ALIAS_NAME must be alphanumeric (plus . _ -); skipping rerun alias"
+    return 0
+  fi
+  ensure_alias_file_sourced || return 0
+  af="$(_alias_file)" || return 0
+  # Never clobber an existing alias of this name — a stolen alias is a nasty
+  # surprise when the replacement downloads and runs an installer.
+  if grep -qE "^alias ${name}=" "$af" 2>/dev/null && ! setup_alias_set; then
+    warn "alias '$name' already points elsewhere in $af; leaving it alone"
+    info "re-run with SETUP_ALIAS_NAME=<name> to use a different one"
+    return 0
+  fi
+  add_alias "$name" "bash <(curl -fsSL \"${GITEA_BASE%/}/setup.sh\")" || return 0
+  local rc; rc="$(_login_rc)" && info "run 'source $rc' or open a new shell to use '$name'"
+}
+
 # Wire the 'aliases' shell function + alias-file sourcing into the login rc.
 # aliastui manages its own idempotent block, so we just delegate to it.
 configure_aliastui_shell() {
@@ -742,6 +774,9 @@ zellij_quit_set()      { local c="$HOME/.config/zellij/config.kdl"; grep -qE 'bi
 # (v2's aliases() unaliases what you deleted, which v1 couldn't).
 aliastui_shell_set()   { local rc; rc="$(_login_rc)" || return 1; grep -qF "# aliastui shell block v2" "$rc" 2>/dev/null; }
 aliastui_alias_set()   { local af; af="$(_alias_file)" || return 1; grep -qE "^alias a=" "$af" 2>/dev/null; }
+# Keyed on the target, not just the name: an 'alias lh=...' the user already had
+# for something else must not read as "our rerun alias is configured".
+setup_alias_set()      { local af; af="$(_alias_file)" || return 1; grep -qE "^alias ${SETUP_ALIAS_NAME}=.*setup\.sh" "$af" 2>/dev/null; }
 
 # Every selectable task, in the order they must run — a tool's install comes
 # before the configs that need it. This list is the contract with setup_tui.py;
@@ -751,7 +786,8 @@ TASK_IDS=(
   zellij.install zellij.keybinds zth.install
   zellij.autostart.off zellij.autostart.reconnect zellij.autostart.new
   yazi.install yazi.opener yazi.alias
-  aliastui.install aliastui.alias aliastui.shell.off aliastui.shell
+  aliastui.install aliastui.alias setup.alias
+  aliastui.shell.off aliastui.shell
 )
 
 # Radio tasks are mutually exclusive shell-startup states, so 'select all' must
@@ -781,6 +817,7 @@ task_done() {
     yazi.alias)                 yazi_alias_set ;;
     aliastui.install)           command -v aliastui >/dev/null 2>&1 ;;
     aliastui.alias)             aliastui_alias_set ;;
+    setup.alias)                setup_alias_set ;;
     aliastui.shell)             aliastui_shell_set ;;
     aliastui.shell.off)         ! aliastui_shell_set ;;
     *) return 1 ;;
@@ -854,6 +891,7 @@ task_run() {
     yazi.alias)                 configure_yazi_alias ;;
     aliastui.install)           vendored_install aliastui install_aliastui ;;
     aliastui.alias)             configure_aliastui_alias ;;
+    setup.alias)                configure_setup_alias ;;
     aliastui.shell)             configure_aliastui_shell ;;
     aliastui.shell.off)         remove_aliastui_shell ;;
     *) err "unknown task: $1"; return 1 ;;
@@ -1062,6 +1100,7 @@ With no options: opens the checkbox TUI, then applies everything you ticked.
 
 env:
   GITEA_BASE          raw base URL to fetch vendored files from
+  SETUP_ALIAS_NAME    name for the rerun alias (default 'lh')
   LINUXHELPER_WIDTH   panel width as a fraction of the terminal (default 0.6)
   LINUXHELPER_HEIGHT  panel height floor, same units (default 0.6)
 EOF
